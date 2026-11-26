@@ -120,6 +120,90 @@ def tier_label(p: dict) -> str:
     return lab + (" (자랭)" if p.get("queue") == "FLEX" else "")
 
 
+# ───────────────────────── 라인 ─────────────────────────
+LANES = ["TOP", "JUNGLE", "MID", "ADC", "SUPPORT"]
+LANE_KO = {"TOP": "탑", "JUNGLE": "정글", "MID": "미드", "ADC": "원딜", "SUPPORT": "서폿"}
+LANE_EMOJI = {"TOP": "🗡️", "JUNGLE": "🌲", "MID": "🔮", "ADC": "🏹", "SUPPORT": "🛡️"}
+_LANE_ALIAS = {
+    "TOP": ["탑", "top", "t"], "JUNGLE": ["정글", "jungle", "jg", "jgl", "j", "정"],
+    "MID": ["미드", "mid", "m", "middle"], "ADC": ["원딜", "바텀", "봇", "adc", "ad", "bot", "bottom", "원"],
+    "SUPPORT": ["서폿", "서포터", "서포트", "sup", "supp", "support", "spt", "서"]}
+SUB_LANE_PENALTY = 50      # 부라인으로 가면 감점
+OFF_LANE_PENALTY = 150     # 주/부라인이 아닌 라인으로 가면 감점
+
+
+def parse_lane(text: str | None) -> str | None:
+    if not text or not text.strip():
+        return None
+    t = text.strip().lower()
+    for lane, names in _LANE_ALIAS.items():
+        if t == lane.lower() or t in names:
+            return lane
+    raise ValueError(f"라인 '{text}'를 모르겠어요. 탑/정글/미드/원딜/서폿 중에 골라주세요")
+
+
+def lane_penalty(p: dict, lane: str | None) -> int:
+    main, sub = p.get("main_lane"), p.get("sub_lane")
+    if not lane or not main or lane == main:
+        return 0
+    return SUB_LANE_PENALTY if lane == sub else OFF_LANE_PENALTY
+
+
+def _result(players, a, b, lanes, cost):
+    sa = sum(players[i]["score"] - lane_penalty(players[i], lanes.get(i)) for i in a)
+    sb = sum(players[i]["score"] - lane_penalty(players[i], lanes.get(i)) for i in b)
+    return {"cost": cost if cost is not None else abs(sa - sb), "a": list(a), "b": list(b),
+            "sa": round(sa, 1), "sb": round(sb, 1), "lanes": dict(lanes)}
+
+
+def balance_lanes(players: list[dict], top_n: int = 3) -> list[dict]:
+    """라인이 정해진 10명 (라인당 2명) → 같은 라인 두 명은 서로 다른 팀. 2^4 = 16가지 비교."""
+    by_lane = {L: [i for i, p in enumerate(players) if p.get("lane") == L] for L in LANES}
+    if any(len(v) != 2 for v in by_lane.values()):
+        raise ValueError("라인마다 정확히 2명씩 있어야 해요")
+    lanes = {i: p["lane"] for i, p in enumerate(players)}
+    out = []
+    for mask in range(16):
+        a, b = [by_lane[LANES[0]][0]], [by_lane[LANES[0]][1]]      # 탑 1번은 블루 고정 (대칭 제거)
+        for j, L in enumerate(LANES[1:]):
+            x, y = by_lane[L]
+            if mask >> j & 1:
+                x, y = y, x
+            a.append(x)
+            b.append(y)
+        out.append(_result(players, a, b, lanes, None))
+    out.sort(key=lambda r: r["cost"])
+    return out[:top_n]
+
+
+def _best_lanes(players, team):
+    """한 팀 5명에게 감점이 가장 적게 라인 배정."""
+    best = None
+    for perm in itertools.permutations(LANES):
+        pen = sum(lane_penalty(players[i], L) for i, L in zip(team, perm))
+        if best is None or pen < best[0]:
+            best = (pen, dict(zip(team, perm)))
+            if pen == 0:
+                break
+    return best
+
+
+def balance_auto(players: list[dict], top_n: int = 3) -> list[dict]:
+    """라인을 안 정한 10명 → 팀 나누기 + 주/부라인 기준 자동 라인 배정."""
+    out = []
+    for team_a in itertools.combinations(range(10), 5):
+        if 0 not in team_a:
+            continue
+        team_b = tuple(i for i in range(10) if i not in team_a)
+        pa, la = _best_lanes(players, team_a)
+        pb, lb_ = _best_lanes(players, team_b)
+        r = _result(players, team_a, team_b, {**la, **lb_}, None)
+        r["cost"] = abs(r["sa"] - r["sb"]) + 0.5 * (pa + pb)     # 각자 편한 라인일수록 우선
+        out.append(r)
+    out.sort(key=lambda r: r["cost"])
+    return out[:top_n]
+
+
 # ───────────────────────── Riot API ─────────────────────────
 class RiotAuthError(Exception):
     pass

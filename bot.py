@@ -5,9 +5,10 @@
 명령어
   /등록 라이엇아이디     처음 한 번: 내 Riot ID 연결 (PUUID로 저장 → 닉변해도 유지)
   /내정보 [유저]        티어·승률·최근 게임·점수 확인
+  /라인설정 주라인 부라인  내 주/부라인 설정
   /티어설정 티어         부캐/언랭 보정 (예: "D2 30", "M 150", "해제")
   /등록해제
-  /내전                 참가 버튼이 달린 모집글 → 10명 차면 [팀 나누기]
+  /내전                 라인별 참가 버튼 (라인당 2명 선착순) → 10명 차면 [팀 나누기]
   /팀나누기             지금 내가 있는 음성 채널 인원 10명으로 바로 팀 나누기
 
 실행
@@ -61,12 +62,31 @@ if "platform" not in _cols:
     db.execute("ALTER TABLE users ADD COLUMN platform TEXT")
 if "discord_name" not in _cols:
     db.execute("ALTER TABLE users ADD COLUMN discord_name TEXT")
+for _c in ("main_lane", "sub_lane"):
+    if _c not in _cols:
+        db.execute(f"ALTER TABLE users ADD COLUMN {_c} TEXT")
 db.commit()
 
 
 def db_user(did: int):
     return db.execute("SELECT puuid, riot_id, manual, platform FROM users WHERE discord_id=?",
                       (did,)).fetchone()
+
+
+def db_lanes(did: int) -> tuple[str | None, str | None]:
+    r = db.execute("SELECT main_lane, sub_lane FROM users WHERE discord_id=?", (did,)).fetchone()
+    return (r[0], r[1]) if r else (None, None)
+
+
+def set_lanes(did: int, main: str | None, sub: str | None):
+    if main and sub and main == sub:
+        sub = None
+    db.execute("UPDATE users SET main_lane=?, sub_lane=? WHERE discord_id=?", (main, sub, did))
+    db.commit()
+
+
+def lane_txt(lane: str | None) -> str:
+    return f"{lb.LANE_EMOJI[lane]}{lb.LANE_KO[lane]}" if lane else "-"
 
 
 def parse_server(text: str | None) -> str | None:
@@ -117,11 +137,14 @@ async def get_stats(did: int, force=False) -> dict | None:
     if manual:                                   # 수동 티어 (승률·최근게임은 API 값 유지)
         p.update(lb.parse_manual(manual))
     p["score"] = lb.skill_score(p)
+    p["main_lane"], p["sub_lane"] = db_lanes(did)
     return p
 
 
-async def register(did: int, riot_id: str, server: str | None = None, name: str | None = None) -> dict:
+async def register(did: int, riot_id: str, server: str | None = None, name: str | None = None,
+                   main_lane: str | None = None, sub_lane: str | None = None) -> dict:
     platform = parse_server(server)
+    main_lane, sub_lane = lb.parse_lane(main_lane), lb.parse_lane(sub_lane)
     acc = await riot_call(riot.get_account, riot_id.strip())
     if platform is None:                                    # 서버 안 고르면 자동 감지
         platform = await riot_call(riot.detect_platform, acc["puuid"])
@@ -130,6 +153,8 @@ async def register(did: int, riot_id: str, server: str | None = None, name: str 
                (did, acc["puuid"], f"{acc['gameName']}#{acc['tagLine']}", did, time.time(), platform))
     db.execute("UPDATE users SET discord_name=? WHERE discord_id=?", (name, did))
     db.commit()
+    if main_lane:
+        set_lanes(did, main_lane, sub_lane)
     return await get_stats(did, force=True)
 
 
@@ -162,19 +187,29 @@ def profile_embed(user: discord.abc.User, p: dict) -> discord.Embed:
     e.add_field(name="마지막 솔랭", value=(f"{d:.0f}일 전" if d is not None else "-") +
                 (f" (−{pen:.0f})" if pen else ""))
     e.add_field(name="내전 점수", value=f"**{p['score']:.0f}**")
+    e.add_field(name="주라인 / 부라인", value=f"{lane_txt(p.get('main_lane'))} / {lane_txt(p.get('sub_lane'))}"
+                + ("" if p.get("main_lane") else "\n`/라인설정`으로 정해주세요"))
     return e
 
 
+def lane_mark(p: dict, lane: str | None) -> str:
+    pen = lb.lane_penalty(p, lane)
+    return "" if not pen else (" `부라인`" if pen == lb.SUB_LANE_PENALTY else " `오프라인`")
+
+
 def result_embed(players: list[dict], results, k: int) -> discord.Embed:
-    _, a, b, sa, sb = results[k]
+    r = results[k]
+    a, b, sa, sb, lanes = r["a"], r["b"], r["sa"], r["sb"], r["lanes"]
     e = discord.Embed(title=f"⚖️ 내전 팀 추천 #{k + 1} / {len(results)}", color=ACCENT,
                       description=f"점수 차이 **{abs(sa - sb):.0f}**점 · "
                                   f"블루 {sa / (sa + sb) * 100:.1f}% : {sb / (sa + sb) * 100:.1f}% 레드")
+    order = lambda i: lb.LANES.index(lanes[i]) if lanes.get(i) else 9
     for name, idx, s in (("🔵 블루팀", a, sa), ("🔴 레드팀", b, sb)):
-        lines = [f"{players[i]['mention']}\n└ {short(players[i])} `{players[i]['score']:.0f}`{recent(players[i])}"
-                 for i in sorted(idx, key=lambda i: -players[i]["score"])]
+        lines = [f"{lane_txt(lanes.get(i))} {players[i]['mention']}{lane_mark(players[i], lanes.get(i))}\n"
+                 f"└ {short(players[i])} `{players[i]['score']:.0f}`{recent(players[i])}"
+                 for i in sorted(idx, key=order)]
         e.add_field(name=f"{name} · 평균 {s / 5:.0f}", value="\n".join(lines), inline=True)
-    e.set_footer(text="점수 = 티어 LP환산 + 승률 보정 − 휴식 감점")
+    e.set_footer(text=f"점수 = 티어 LP환산 + 승률 보정 − 휴식 감점 − 라인 감점(부 {lb.SUB_LANE_PENALTY}, 오프 {lb.OFF_LANE_PENALTY})")
     return e
 
 
@@ -183,6 +218,9 @@ class RegisterModal(discord.ui.Modal, title="라이엇 ID 등록"):
     riot_id = discord.ui.TextInput(label="라이엇 ID (닉네임#태그)", placeholder="Hide on bush#KR1", max_length=40)
     server = discord.ui.TextInput(label="서버 (비워두면 자동 감지)", placeholder="KR / NA / EUW / JP ...",
                                   required=False, max_length=6)
+    main_lane = discord.ui.TextInput(label="주라인", placeholder="탑 / 정글 / 미드 / 원딜 / 서폿", max_length=6)
+    sub_lane = discord.ui.TextInput(label="부라인 (선택)", placeholder="탑 / 정글 / 미드 / 원딜 / 서폿",
+                                    required=False, max_length=6)
 
     def __init__(self, after=None):
         super().__init__()
@@ -192,7 +230,7 @@ class RegisterModal(discord.ui.Modal, title="라이엇 ID 등록"):
         await inter.response.defer(ephemeral=True, thinking=True)
         try:
             p = await register(inter.user.id, str(self.riot_id.value), str(self.server.value),
-                               inter.user.display_name)
+                               inter.user.display_name, str(self.main_lane.value), str(self.sub_lane.value))
         except (ValueError, lb.RiotAuthError) as e:
             return await inter.followup.send(f"❌ {e}", ephemeral=True)
         await inter.followup.send("✅ 등록 완료!", embed=profile_embed(inter.user, p), ephemeral=True)
@@ -221,8 +259,8 @@ class ResultView(discord.ui.View):
 
     @discord.ui.button(label="진영 바꾸기", emoji="🔄", style=discord.ButtonStyle.secondary)
     async def swap(self, inter, _):
-        c, a, b, sa, sb = self.results[self.k]
-        self.results[self.k] = (c, b, a, sb, sa)
+        r = self.results[self.k]
+        r["a"], r["b"], r["sa"], r["sb"] = r["b"], r["a"], r["sb"], r["sa"]
         await self.show(inter)
 
     @discord.ui.button(label="음성 채널로 이동", emoji="🔊", style=discord.ButtonStyle.primary)
@@ -236,7 +274,7 @@ class ResultView(discord.ui.View):
             return await inter.response.send_message(
                 "이름에 '블루'와 '레드'가 들어간 음성 채널이 하나씩 필요해요.", ephemeral=True)
         await inter.response.defer()
-        _, a, b, *_ = self.results[self.k]
+        a, b = self.results[self.k]["a"], self.results[self.k]["b"]
         moved, skipped = 0, []
         for idx, ch in ((a, blue), (b, red)):
             for i in idx:
@@ -253,9 +291,15 @@ class ResultView(discord.ui.View):
         await inter.followup.send(msg)
 
 
-async def send_result(inter: discord.Interaction, members: list[discord.Member], stats: list[dict]):
+async def send_result(inter: discord.Interaction, members: list[discord.Member], stats: list[dict],
+                      lanes: list[str] | None = None):
     players = [dict(p, mention=m.mention, did=m.id, discord=m.display_name) for m, p in zip(members, stats)]
-    results = lb.balance(players, top_n=3)
+    if lanes:                                     # 모집글: 각자 고른 라인 고정
+        for p, L in zip(players, lanes):
+            p["lane"] = L
+        results = lb.balance_lanes(players, top_n=3)
+    else:                                         # 음성채널: 주/부라인으로 자동 배정
+        results = lb.balance_auto(players, top_n=3)
     view = ResultView(players, results)
     rid = secrets.token_urlsafe(6)
     shared_results[rid] = {"players": players, "view": view}
@@ -327,7 +371,9 @@ async def h_result(req):
     view = r["view"]
     return web.json_response({
         "players": [{k: v for k, v in p.items() if k not in ("mention", "did")} for p in r["players"]],
-        "results": [{"a": list(a), "b": list(b), "sa": sa, "sb": sb} for _, a, b, sa, sb in view.results],
+        "results": [{"a": r["a"], "b": r["b"], "sa": r["sa"], "sb": r["sb"],
+                     "lanes": [r["lanes"].get(i) for i in range(len(r["a"]) + len(r["b"]))]}
+                    for r in view.results],
         "k": view.k})
 
 
@@ -346,69 +392,123 @@ async def start_web():
 
 
 # ───────────────────────── UI: 모집 로비 ─────────────────────────
+class LaneButton(discord.ui.Button):
+    def __init__(self, lane: str):
+        super().__init__(label=f"{lb.LANE_KO[lane]} 0/2", emoji=lb.LANE_EMOJI[lane],
+                         style=discord.ButtonStyle.secondary, row=0)
+        self.lane = lane
+
+    async def callback(self, inter: discord.Interaction):
+        await self.view.join(inter, self.lane)
+
+
 class Lobby(discord.ui.View):
+    """라인당 2명 선착순. 같은 라인 두 명은 서로 다른 팀으로 나뉨."""
+
     def __init__(self, host: discord.Member):
         super().__init__(timeout=6 * 3600)
         self.host = host
-        self.members: list[discord.Member] = []
+        self.slots: dict[str, list[discord.Member]] = {L: [] for L in lb.LANES}
         self.stats: dict[int, dict] = {}
         self.message: discord.Message | None = None
         self.lock = asyncio.Lock()
+        self.lane_buttons = {L: LaneButton(L) for L in lb.LANES}
+        for btn in self.lane_buttons.values():
+            self.add_item(btn)
+
+    @property
+    def members(self) -> list[discord.Member]:
+        return [m for L in lb.LANES for m in self.slots[L]]
+
+    def lane_of(self, member) -> str | None:
+        return next((L for L in lb.LANES if member in self.slots[L]), None)
 
     def embed(self):
         e = discord.Embed(title=f"🎮 내전 모집 ({len(self.members)}/10)", color=ACCENT,
-                          description="**참가** 버튼을 누르세요. 처음이면 Riot ID 입력창이 떠요.")
-        lines = [f"`{i + 1:>2}` {m.mention} · {short(self.stats[m.id])}{recent(self.stats[m.id])}"
-                 for i, m in enumerate(self.members)]
-        e.add_field(name="참가자", value="\n".join(lines) or "아직 없음", inline=False)
+                          description="원하는 **라인 버튼**을 누르세요 (라인당 2명 선착순).\n"
+                                      "🎲 **자동**은 주라인 → 부라인 → 빈 라인 순서로 들어가요.\n"
+                                      "처음이면 Riot ID 입력창이 떠요.")
+        for L in lb.LANES:
+            ps = self.slots[L]
+            val = "\n".join(f"{m.mention} · {short(self.stats[m.id])}{lane_mark(self.stats[m.id], L)}"
+                            for m in ps) or "─ 빈자리 ─"
+            e.add_field(name=f"{lane_txt(L)} ({len(ps)}/2)", value=val, inline=False)
         e.set_footer(text=f"주최: {self.host.display_name}")
         return e
 
     async def refresh(self):
+        for L, btn in self.lane_buttons.items():
+            n = len(self.slots[L])
+            btn.label = f"{lb.LANE_KO[L]} {n}/2"
+            btn.disabled = n >= 2
+            btn.style = discord.ButtonStyle.secondary if n < 2 else discord.ButtonStyle.success
         self.split.disabled = len(self.members) != 10
+        self.auto.disabled = len(self.members) >= 10
         if self.message:
             await self.message.edit(embed=self.embed(), view=self)
 
-    async def add(self, member: discord.Member) -> str | None:
-        async with self.lock:
-            if member in self.members:
-                return "이미 참가했어요."
-            if len(self.members) >= 10:
-                return "10명이 꽉 찼어요."
-            self.members.append(member)          # 자리 먼저 확보
-        try:
-            self.stats[member.id] = await get_stats(member.id)
-        except Exception as e:
-            self.members.remove(member)
-            return f"전적 조회 실패: {e}"
-        await self.refresh()
+    def pick_auto(self, did: int) -> str | None:
+        main, sub = db_lanes(did)
+        for L in [main, sub] + lb.LANES:
+            if L and len(self.slots[L]) < 2:
+                return L
         return None
 
-    @discord.ui.button(label="참가", emoji="✋", style=discord.ButtonStyle.success)
-    async def join(self, inter: discord.Interaction, _):
+    async def add(self, member: discord.Member, lane: str | None) -> str:
+        async with self.lock:
+            cur = self.lane_of(member)
+            if lane is None:
+                lane = self.pick_auto(member.id) if cur is None else cur
+                if lane is None:
+                    return "10명이 꽉 찼어요."
+            if cur == lane:
+                return f"이미 {lane_txt(lane)}에 참가 중이에요."
+            if len(self.slots[lane]) >= 2:
+                return f"{lane_txt(lane)}은 이미 2명이 찼어요."
+            if cur:
+                self.slots[cur].remove(member)          # 라인 변경
+            self.slots[lane].append(member)              # 자리 먼저 확보 (선착순)
+        if member.id not in self.stats:
+            try:
+                self.stats[member.id] = await get_stats(member.id)
+            except Exception as e:
+                self.slots[lane].remove(member)
+                await self.refresh()
+                return f"전적 조회 실패: {e}"
+        await self.refresh()
+        main, _ = db_lanes(member.id)
+        tip = "\n💡 `/라인설정`으로 주/부라인을 정해두면 라인 감점이 계산돼요." if not main else ""
+        return f"✅ {lane_txt(lane)}(으)로 {'이동' if cur else '참가'}했어요!{tip}"
+
+    async def join(self, inter: discord.Interaction, lane: str | None):
         if not db_user(inter.user.id):
             async def after(modal_inter: discord.Interaction):
-                err = await self.add(inter.user)
-                await modal_inter.followup.send(err or "✅ 참가 완료!", ephemeral=True)
+                msg = await self.add(inter.user, lane)
+                await modal_inter.followup.send(msg, ephemeral=True)
             return await inter.response.send_modal(RegisterModal(after))
         await inter.response.defer(ephemeral=True, thinking=True)
-        err = await self.add(inter.user)
-        await inter.followup.send(err or "✅ 참가 완료!", ephemeral=True)
+        await inter.followup.send(await self.add(inter.user, lane), ephemeral=True)
 
-    @discord.ui.button(label="나가기", emoji="🚪", style=discord.ButtonStyle.secondary)
+    @discord.ui.button(label="자동", emoji="🎲", style=discord.ButtonStyle.primary, row=1)
+    async def auto(self, inter: discord.Interaction, _):
+        await self.join(inter, None)
+
+    @discord.ui.button(label="나가기", emoji="🚪", style=discord.ButtonStyle.secondary, row=1)
     async def leave(self, inter: discord.Interaction, _):
-        if inter.user not in self.members:
+        cur = self.lane_of(inter.user)
+        if not cur:
             return await inter.response.send_message("참가하지 않았어요.", ephemeral=True)
-        self.members.remove(inter.user)
+        self.slots[cur].remove(inter.user)
         await inter.response.defer()
         await self.refresh()
 
-    @discord.ui.button(label="팀 나누기", emoji="⚖️", style=discord.ButtonStyle.primary, disabled=True)
+    @discord.ui.button(label="팀 나누기", emoji="⚖️", style=discord.ButtonStyle.success, disabled=True, row=1)
     async def split(self, inter: discord.Interaction, _):
         if len(self.members) != 10:
             return await inter.response.send_message("10명이 모여야 해요.", ephemeral=True)
         await inter.response.defer()
-        await send_result(inter, self.members, [self.stats[m.id] for m in self.members])
+        ms = self.members
+        await send_result(inter, ms, [self.stats[m.id] for m in ms], [self.lane_of(m) for m in ms])
 
 
 # ───────────────────────── 슬래시 명령어 ─────────────────────────
@@ -417,17 +517,25 @@ client = discord.Client(intents=intents)
 tree = app_commands.CommandTree(client)
 
 
+LANE_CHOICES = [app_commands.Choice(name=f"{lb.LANE_EMOJI[L]} {lb.LANE_KO[L]}", value=L) for L in lb.LANES]
+
+
 @tree.command(name="등록", description="내 라이엇 ID를 연결해요 (처음 한 번)")
-@app_commands.describe(라이엇아이디="닉네임#태그 (예: Hide on bush#KR1)",
+@app_commands.describe(라이엇아이디="닉네임#태그 (예: Hide on bush#KR1)", 주라인="가장 자신 있는 라인",
+                       부라인="두 번째로 자신 있는 라인",
                        서버="게임하는 서버 (안 고르면 랭크 기록으로 자동 감지)")
 @app_commands.choices(서버=[app_commands.Choice(name=k, value=k) for k in
-                          ("KR", "NA", "EUW", "EUNE", "JP", "OCE", "BR", "LAN", "LAS", "TR", "ME", "SG", "TW", "VN")])
+                          ("KR", "NA", "EUW", "EUNE", "JP", "OCE", "BR", "LAN", "LAS", "TR", "ME", "SG", "TW", "VN")],
+                      주라인=LANE_CHOICES, 부라인=LANE_CHOICES)
 async def cmd_register(inter: discord.Interaction, 라이엇아이디: str,
+                       주라인: Optional[app_commands.Choice[str]] = None,
+                       부라인: Optional[app_commands.Choice[str]] = None,
                        서버: Optional[app_commands.Choice[str]] = None):
     await inter.response.defer(ephemeral=True, thinking=True)
     try:
         p = await register(inter.user.id, 라이엇아이디, 서버.value if 서버 else None,
-                           inter.user.display_name)
+                           inter.user.display_name, 주라인.value if 주라인 else None,
+                           부라인.value if 부라인 else None)
     except (ValueError, lb.RiotAuthError) as e:
         return await inter.followup.send(f"❌ {e}", ephemeral=True)
     await inter.followup.send("✅ 등록 완료!", embed=profile_embed(inter.user, p), ephemeral=True)
@@ -441,6 +549,17 @@ async def cmd_info(inter: discord.Interaction, 유저: Optional[discord.Member] 
     if not p:
         return await inter.followup.send(f"{user.display_name}님은 아직 `/등록` 안 했어요.")
     await inter.followup.send(embed=profile_embed(user, p))
+
+
+@tree.command(name="라인설정", description="내 주라인 / 부라인 설정")
+@app_commands.choices(주라인=LANE_CHOICES, 부라인=LANE_CHOICES)
+async def cmd_lanes(inter: discord.Interaction, 주라인: app_commands.Choice[str],
+                    부라인: Optional[app_commands.Choice[str]] = None):
+    if not db_user(inter.user.id):
+        return await inter.response.send_message("먼저 `/등록` 해주세요.", ephemeral=True)
+    set_lanes(inter.user.id, 주라인.value, 부라인.value if 부라인 else None)
+    main, sub = db_lanes(inter.user.id)
+    await inter.response.send_message(f"✅ 주라인 {lane_txt(main)} / 부라인 {lane_txt(sub)}", ephemeral=True)
 
 
 @tree.command(name="티어설정", description="부캐/언랭일 때 실제 실력으로 보정 (예: D2 30, M 150, 해제)")
@@ -465,14 +584,14 @@ async def cmd_unregister(inter: discord.Interaction):
     await inter.response.send_message("🗑️ 등록 정보를 삭제했어요.", ephemeral=True)
 
 
-@tree.command(name="내전", description="내전 모집글 올리기 (참가 버튼)")
+@tree.command(name="내전", description="내전 모집글 올리기 (라인별 2명 선착순)")
 async def cmd_lobby(inter: discord.Interaction):
     lobby = Lobby(inter.user)
     await inter.response.send_message(embed=lobby.embed(), view=lobby)
     lobby.message = await inter.original_response()
 
 
-@tree.command(name="팀나누기", description="지금 내 음성 채널의 10명으로 바로 팀 나누기")
+@tree.command(name="팀나누기", description="지금 내 음성 채널 10명으로 팀 나누기 (주/부라인으로 라인 자동 배정)")
 async def cmd_voice_split(inter: discord.Interaction):
     vc = inter.user.voice.channel if inter.user.voice else None
     if not vc:

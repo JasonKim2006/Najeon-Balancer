@@ -121,6 +121,7 @@ body.dark .last.fresh{background:#173826}body.dark .last.warm{background:#3a2f16
 .tm .n{flex:1;min-width:0}
 .tm .n b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12.5px}
 .tm .n span{font-size:11px;color:var(--sub)}
+.tm .lane{width:34px;flex-shrink:0;font-size:11px;font-weight:800;color:var(--accent);text-align:center;background:var(--accent-soft);border-radius:4px;padding:3px 0}
 .tm .sc{font-weight:700;font-size:12px;color:var(--sub);font-variant-numeric:tabular-nums}
 .res-foot{display:flex;gap:6px;padding:0 14px 14px}
 .toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%) translateY(20px);background:#2c2e3e;color:#fff;padding:10px 18px;border-radius:8px;opacity:0;transition:.25s;pointer-events:none;font-weight:600}
@@ -299,8 +300,11 @@ function renderResult(){
   const r=results[cur]; if(!r) return;
   $("#tabs").innerHTML=results.map((_,k)=>`<button class="tab${k===cur?" on":""}" data-k="${k}">#${k+1}</button>`).join("");
   const tot=r.sa+r.sb, bp=r.sa/tot*100;
+  const LO=["TOP","JUNGLE","MID","ADC","SUPPORT"], LK={TOP:"탑",JUNGLE:"정글",MID:"미드",ADC:"원딜",SUPPORT:"서폿"};
+  const ln=i=>r.lanes&&r.lanes[i];
+  const sortIdx=idx=>[...idx].sort((x,y)=>ln(x)&&ln(y)?LO.indexOf(ln(x))-LO.indexOf(ln(y)):score(players[y])-score(players[x]));
   const team=(idx,cls,label,s)=>`<div class="team ${cls}"><div class="th">${label}<small>평균 ${Math.round(s/5)} · 합 ${Math.round(s)}</small></div>${
-    idx.map(i=>players[i]).sort((a,b)=>score(b)-score(a)).map(p=>`<div class="tm">${avatar(p)}${emb(p)}<div class="n"><b>${esc(p.id.split("#")[0])}</b><span>${tierText(p)}${p.tier?" "+(p.lp||0)+"LP":""}</span>${lastBadge(p)}</div><span class="sc">${score(p)}</span></div>`).join("")}</div>`;
+    sortIdx(idx).map(i=>[i,players[i]]).map(([i,p])=>`<div class="tm">${ln(i)?`<span class="lane">${LK[ln(i)]}</span>`:""}${avatar(p)}${emb(p)}<div class="n"><b>${esc(p.id.split("#")[0])}</b><span>${tierText(p)}${p.tier?" "+(p.lp||0)+"LP":""}</span>${lastBadge(p)}</div><span class="sc">${score(p)}</span></div>`).join("")}</div>`;
   $("#result").innerHTML=`
     <div class="gauge"><div class="lbl"><span class="b">블루팀 ${bp.toFixed(1)}%</span><span class="r">${(100-bp).toFixed(1)}% 레드팀</span></div>
       <div class="g"><div class="b" style="width:${bp}%"></div><div class="r"></div></div>
@@ -404,7 +408,7 @@ $("#resBox").addEventListener("click",e=>{
   if(e.target.dataset.k!=null){cur=+e.target.dataset.k;renderResult();}
   else if(e.target.id==="swapBtn"){const r=results[cur];[r.a,r.b,r.sa,r.sb]=[r.b,r.a,r.sb,r.sa];renderResult();}
   else if(e.target.id==="copyBtn"){
-    const r=results[cur], line=i=>{const p=players[i];return `- ${p.id.split("#")[0]} (${tierText(p)})`;};
+    const r=results[cur], LK={TOP:"탑",JUNGLE:"정글",MID:"미드",ADC:"원딜",SUPPORT:"서폿"}, line=i=>{const p=players[i],L=r.lanes&&r.lanes[i];return `- ${L?LK[L]+" ":""}${p.id.split("#")[0]} (${tierText(p)})`;};
     const txt=`🔵 블루팀 (평균 ${Math.round(r.sa/5)})\n${r.a.map(line).join("\n")}\n\n🔴 레드팀 (평균 ${Math.round(r.sb/5)})\n${r.b.map(line).join("\n")}`;
     navigator.clipboard.writeText(txt).then(()=>toast("복사했어요! 디스코드에 붙여넣으세요"),()=>toast("복사에 실패했어요"));
   }
