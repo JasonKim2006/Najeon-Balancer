@@ -49,7 +49,7 @@ for _k in ("DISCORD_TOKEN", "RIOT_API_KEY"):
 
 TOKEN = os.environ["DISCORD_TOKEN"]
 riot = lb.Riot(os.environ["RIOT_API_KEY"])
-GUILD_ID = os.environ.get("GUILD_ID")          # 넣으면 슬래시 명령어가 그 서버에 즉시 등록됨
+GUILD_ID = os.environ.get("GUILD_ID")          # 서버ID (쉼표로 여러 개) → 그 서버들에 즉시 등록. 비우면 전역 등록
 CACHE_SEC = 10 * 60                            # 전적 캐시 10분 (API 요청 한도 절약)
 ACCENT = 0x5D5FEF
 
@@ -310,6 +310,7 @@ async def send_result(inter: discord.Interaction, members: list[discord.Member],
         view.remove_item(view.children[-1])
         await inter.followup.send(embed=result_embed(players, results, 0), view=view,
                                   content=f"🌐 웹에서 보기: {WEB_URL}/#r={rid}")
+    return rid
 
 
 # ───────────────────────── 웹사이트 (봇과 같이 실행) ─────────────────────────
@@ -326,7 +327,7 @@ def jerr(msg, code):
 
 
 async def h_index(_):
-    return web.FileResponse(os.path.join(ROOT, "index.html"))
+    return web.FileResponse(os.path.join(ROOT, "index.html"), headers={"Cache-Control": "no-cache"})
 
 
 async def h_status(_):
@@ -352,16 +353,42 @@ async def h_player(req):
             return jerr(f"조회 실패: {e}", 502)
         hit = _web_cache[rid.lower()] = (time.time(), p)
     p = dict(hit[1])
-    row = db.execute("SELECT manual FROM users WHERE riot_id=? COLLATE NOCASE", (p["id"],)).fetchone()
-    if row and row[0]:                                     # 디코에서 /티어설정 한 값 반영
-        p.update(lb.parse_manual(row[0]))
+    row = db.execute("SELECT manual, main_lane, sub_lane FROM users WHERE riot_id=? COLLATE NOCASE",
+                     (p["id"],)).fetchone()
+    if row:
+        if row[0]:                                         # 디코에서 /티어설정 한 값 반영
+            p.update(lb.parse_manual(row[0]))
+        p["main_lane"], p["sub_lane"] = row[1], row[2]     # 디코에서 정한 주/부라인
     return web.json_response(p)
 
 
 async def h_registered(_):
-    rows = db.execute("SELECT riot_id, platform, discord_name FROM users ORDER BY discord_name").fetchall()
-    return web.json_response([{"riot_id": r, "server": lb.server_label(pl or lb.PLATFORM), "discord": n}
-                              for r, pl, n in rows])
+    rows = db.execute("SELECT riot_id, platform, discord_name, main_lane, sub_lane FROM users "
+                      "ORDER BY discord_name").fetchall()
+    return web.json_response([{"riot_id": r, "server": lb.server_label(pl or lb.PLATFORM), "discord": n,
+                               "main_lane": ml, "sub_lane": sl} for r, pl, n, ml, sl in rows])
+
+
+active_lobbies: dict[int, "Lobby"] = {}      # 진행 중인 디코 모집글 (웹에 표시)
+
+
+def public_player(p: dict) -> dict:
+    return {k: v for k, v in p.items() if k not in ("mention", "did")}
+
+
+async def h_lobbies(_):
+    out = []
+    for mid, lob in sorted(active_lobbies.items(), key=lambda kv: -kv[1].created)[:5]:
+        slots = {}
+        for L in lb.LANES:
+            slots[L] = [dict(public_player(lob.stats[m.id]), discord=m.display_name,
+                             lane_pen=lb.lane_penalty(lob.stats[m.id], L))
+                        for m in lob.slots[L] if m.id in lob.stats]
+        out.append({"id": str(mid), "host": lob.host.display_name, "created": lob.created,
+                    "guild": lob.message.guild.name if lob.message and lob.message.guild else None,
+                    "channel": getattr(lob.message.channel, "name", None) if lob.message else None,
+                    "count": len(lob.members), "slots": slots, "result": lob.result_rid})
+    return web.json_response(out)
 
 
 async def h_result(req):
@@ -370,7 +397,7 @@ async def h_result(req):
         return jerr("결과를 찾을 수 없어요 (봇을 재시작하면 예전 결과는 사라져요)", 404)
     view = r["view"]
     return web.json_response({
-        "players": [{k: v for k, v in p.items() if k not in ("mention", "did")} for p in r["players"]],
+        "players": [public_player(p) for p in r["players"]],
         "results": [{"a": r["a"], "b": r["b"], "sa": r["sa"], "sb": r["sb"],
                      "lanes": [r["lanes"].get(i) for i in range(len(r["a"]) + len(r["b"]))]}
                     for r in view.results],
@@ -380,7 +407,7 @@ async def h_result(req):
 async def start_web():
     app = web.Application()
     app.add_routes([web.get("/", h_index), web.get("/api/status", h_status),
-                    web.get("/api/player", h_player), web.get("/api/registered", h_registered),
+                    web.get("/api/player", h_player), web.get("/api/registered", h_registered), web.get("/api/lobbies", h_lobbies),
                     web.get("/api/result/{rid}", h_result)])
     runner = web.AppRunner(app)
     await runner.setup()
@@ -412,9 +439,15 @@ class Lobby(discord.ui.View):
         self.stats: dict[int, dict] = {}
         self.message: discord.Message | None = None
         self.lock = asyncio.Lock()
+        self.created = time.time()
+        self.result_rid: str | None = None
         self.lane_buttons = {L: LaneButton(L) for L in lb.LANES}
         for btn in self.lane_buttons.values():
             self.add_item(btn)
+
+    async def on_timeout(self):
+        if self.message:
+            active_lobbies.pop(self.message.id, None)
 
     @property
     def members(self) -> list[discord.Member]:
@@ -508,7 +541,8 @@ class Lobby(discord.ui.View):
             return await inter.response.send_message("10명이 모여야 해요.", ephemeral=True)
         await inter.response.defer()
         ms = self.members
-        await send_result(inter, ms, [self.stats[m.id] for m in ms], [self.lane_of(m) for m in ms])
+        self.result_rid = await send_result(inter, ms, [self.stats[m.id] for m in ms],
+                                            [self.lane_of(m) for m in ms])
 
 
 # ───────────────────────── 슬래시 명령어 ─────────────────────────
@@ -589,6 +623,7 @@ async def cmd_lobby(inter: discord.Interaction):
     lobby = Lobby(inter.user)
     await inter.response.send_message(embed=lobby.embed(), view=lobby)
     lobby.message = await inter.original_response()
+    active_lobbies[lobby.message.id] = lobby
 
 
 @tree.command(name="팀나누기", description="지금 내 음성 채널 10명으로 팀 나누기 (주/부라인으로 라인 자동 배정)")
@@ -628,10 +663,15 @@ async def on_app_error(inter: discord.Interaction, error: app_commands.AppComman
 @client.event
 async def setup_hook():
     await start_web()
-    if GUILD_ID:
-        g = discord.Object(id=int(GUILD_ID))
-        tree.copy_global_to(guild=g)
-        await tree.sync(guild=g)
+    ids = [x.strip() for x in (GUILD_ID or "").split(",") if x.strip()]
+    if ids:                    # GUILD_ID=111,222,333 처럼 여러 서버 가능 (즉시 반영)
+        for gid in ids:
+            g = discord.Object(id=int(gid))
+            tree.copy_global_to(guild=g)
+            try:
+                await tree.sync(guild=g)
+            except discord.Forbidden:
+                print(f"※ 서버 {gid}: 봇이 초대되지 않았거나 권한이 없어서 명령어 등록을 건너뛰어요.")
     else:
         await tree.sync()      # 전역 등록은 반영까지 최대 1시간
 

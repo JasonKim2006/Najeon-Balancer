@@ -63,7 +63,7 @@ textarea:focus{border-color:var(--accent)}
 
 /* 플레이어 리스트 */
 .plist{list-style:none}
-.prow{display:grid;grid-template-columns:22px 38px 1.4fr 1.2fr 1fr 60px 26px;align-items:center;gap:10px;padding:9px 14px;border-bottom:1px solid var(--line)}
+.prow{display:grid;grid-template-columns:22px 38px 1.3fr 78px 1.2fr 1fr 52px 26px;align-items:center;gap:10px;padding:9px 14px;border-bottom:1px solid var(--line)}
 .prow:last-child{border-bottom:none}
 .prow.head{font-size:11.5px;color:var(--sub);padding:8px 14px;background:var(--panel2)}
 .num{color:var(--sub);font-weight:700;text-align:center}
@@ -84,6 +84,8 @@ textarea:focus{border-color:var(--accent)}
 .wr span{font-size:11.5px;color:var(--sub);display:block;margin-top:3px}
 .wr span em{font-style:normal;font-weight:700}
 .score{font-weight:800;text-align:right;font-variant-numeric:tabular-nums}
+.lsel{width:100%;border:1px solid var(--line);background:var(--panel2);border-radius:5px;font-size:12px;padding:4px 2px;font-weight:700}
+.lsel.set{color:var(--accent);border-color:var(--accent)}
 .x{color:var(--sub);font-size:16px;width:24px;height:24px;border-radius:4px}
 .x:hover{background:var(--panel2);color:var(--red)}
 .edit{color:var(--accent);font-size:11px;font-weight:700;margin-left:4px}
@@ -127,6 +129,40 @@ body.dark .last.fresh{background:#173826}body.dark .last.warm{background:#3a2f16
 .toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%) translateY(20px);background:#2c2e3e;color:#fff;padding:10px 18px;border-radius:8px;opacity:0;transition:.25s;pointer-events:none;font-weight:600}
 .toast.on{opacity:1;transform:translateX(-50%)}
 .mt{margin-top:12px}
+/* 모집 현황 */
+.lrow{display:grid;grid-template-columns:64px 1fr 1fr;gap:8px;align-items:center;padding:7px 14px;border-bottom:1px solid var(--line)}
+.lname{font-weight:800;font-size:12.5px;color:var(--accent)}
+.slot{display:flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:6px;padding:6px 8px;min-height:44px;background:var(--panel)}
+.slot.empty{border-style:dashed;color:var(--sub);justify-content:center;font-size:12px;background:var(--panel2)}
+.slot .emb{width:26px;height:26px;font-size:10px}
+.slot .n{flex:1;min-width:0}
+.slot .n b{display:block;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.slot .n span{font-size:11px;color:var(--sub)}
+.slot .sc{font-weight:800;font-size:12px;font-variant-numeric:tabular-nums}
+.pref{font-size:10px;font-weight:800;padding:1px 5px;border-radius:8px;margin-left:4px}
+.pref.main{background:#e3f7ec;color:#1f9d55}.pref.sub{background:#fff4dd;color:#c07d10}.pref.off{background:var(--red-soft);color:var(--red)}
+body.dark .pref.main{background:#173826}body.dark .pref.sub{background:#3a2f16}
+.lfoot{display:flex;gap:6px;align-items:center;padding:10px 14px}
+.lfoot .grow{flex:1;color:var(--sub);font-size:12px}
+.lane-tag{display:inline-block;font-size:10.5px;font-weight:800;color:var(--accent);background:var(--accent-soft);border-radius:4px;padding:0 5px;margin-right:4px}
+/* 라인 맞대결 */
+.mu{padding:4px 14px 10px}
+.mu h4{font-size:12.5px;margin:6px 0 8px;color:var(--sub);font-weight:700}
+.mrow{display:grid;grid-template-columns:1fr 150px 1fr;gap:10px;align-items:center;padding:6px 0;border-top:1px solid var(--line)}
+.mside{display:flex;align-items:center;gap:7px;min-width:0}
+.mside.r{flex-direction:row-reverse;text-align:right}
+.mside .emb{width:24px;height:24px;font-size:9.5px}
+.mside .n{min-width:0}
+.mside .n b{display:block;font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mside .n span{font-size:11px;color:var(--sub)}
+.mside.win .n b{color:var(--text)}.mside.lose{opacity:.6}
+.mmid{text-align:center}
+.mmid .ln{font-size:11px;font-weight:800;color:var(--sub)}
+.mmid .mbar{display:flex;height:6px;border-radius:3px;overflow:hidden;margin:4px 0}
+.mmid .mbar .b{background:var(--blue)}.mmid .mbar .r{background:var(--red);flex:1}
+.mmid .adv{font-size:11px;font-weight:800}
+.adv.b{color:var(--blue)}.adv.r{color:var(--red)}.adv.e{color:var(--sub)}
+@media(max-width:560px){.mrow{grid-template-columns:1fr 90px 1fr}.lrow{grid-template-columns:44px 1fr 1fr}}
 .chips{display:flex;flex-wrap:wrap;gap:6px}
 .chip{border:1px solid var(--line);background:var(--panel2);border-radius:16px;padding:5px 10px;font-size:12px;text-align:left;line-height:1.3}
 .chip:hover{border-color:var(--accent);color:var(--accent)}
@@ -181,6 +217,10 @@ footer{max-width:1080px;margin:10px auto 30px;padding:0 16px;color:var(--sub);fo
 
   <!-- 오른쪽: 리스트 + 결과 -->
   <div>
+    <div class="box" id="lobbyBox" style="display:none;margin-bottom:12px">
+      <div class="box-h"><span>📋 디스코드 모집 현황 <small id="lobbyMeta"></small></span><div class="tabs" id="lobbyTabs"></div></div>
+      <div id="lobbyBody"></div>
+    </div>
     <div class="box">
       <div class="box-h">참가자 <span class="count"><b id="cnt">0</b> / 10</span></div>
       <ul class="plist" id="plist"></ul>
@@ -214,6 +254,14 @@ function lastBadge(p){
   return `<span class="last ${c}" title="마지막 솔랭 ${t}${pen?` · −${pen}점`:''}">${t}${pen?` −${pen}`:''}</span>`;
 }
 const isApex=t=>TIERS.indexOf(t)>=7;
+const LO=["TOP","JUNGLE","MID","ADC","SUPPORT"], LK={TOP:"탑",JUNGLE:"정글",MID:"미드",ADC:"원딜",SUPPORT:"서폿"};
+const SUB_PEN=50, OFF_PEN=150;      // lol_balancer.py와 동일
+function lanePen(p,L){ if(!L||!p.main_lane||L===p.main_lane) return 0; return L===p.sub_lane?SUB_PEN:OFF_PEN; }
+function prefBadge(p,L){
+  if(!L||!p.main_lane) return "";
+  const pen=lanePen(p,L);
+  return pen===0?`<span class="pref main">주</span>`:pen===SUB_PEN?`<span class="pref sub">부 −${SUB_PEN}</span>`:`<span class="pref off">오프 −${OFF_PEN}</span>`;
+}
 
 function score(p){
   if(!p.tier) return UNRANKED;
@@ -275,7 +323,7 @@ function render(){
     $("#plist").innerHTML=`<li class="empty">아직 참가자가 없어요.<br>왼쪽에 로비 채팅을 붙여넣거나 <b>예시 데이터</b>를 눌러보세요.</li>`;
     return;
   }
-  let h=`<li class="prow head"><span>#</span><span></span><span>소환사</span><span>솔로랭크</span><span>승률</span><span style="text-align:right">점수</span><span></span></li>`;
+  let h=`<li class="prow head"><span>#</span><span></span><span>소환사</span><span>라인</span><span>솔로랭크</span><span>승률</span><span style="text-align:right">점수</span><span></span></li>`;
   players.forEach((p,i)=>{
     const [name,tag]=p.id.split("#");
     let tierCell, wrCell="", sc="";
@@ -291,7 +339,7 @@ function render(){
       wrCell = g ? `<div class="wr"><div class="bar"><i class="w" style="width:${w/g*100}%">${w}W</i><i class="l">${l}L</i></div><span><em style="color:${w/g>=.6?'var(--red)':'var(--text)'}">${Math.round(w/g*100)}%</em> · ${g}게임</span></div>` : `<span class="hint" style="margin:0">기록 없음</span>`;
       sc=score(p);
     }
-    h+=`<li class="prow"><span class="num">${i+1}</span>${avatar(p)}<div class="name"><b>${esc(name)}</b><span>#${esc(tag||"")}</span>${lastBadge(p)}</div>${tierCell}<div>${wrCell}</div><span class="score">${sc}</span><button class="x" data-del="${i}" title="삭제">×</button></li>`;
+    h+=`<li class="prow"><span class="num">${i+1}</span>${avatar(p)}<div class="name"><b>${esc(name)}</b><span>#${esc(tag||"")}${p.main_lane?` · 주 ${LK[p.main_lane]}${p.sub_lane?" 부 "+LK[p.sub_lane]:""}`:""}</span>${lastBadge(p)}</div><select class="lsel${p.lane?" set":""}" data-i="${i}" title="라인"><option value="">자동</option>${LO.map(L=>`<option value="${L}"${p.lane===L?" selected":""}>${LK[L]}</option>`).join("")}</select>${tierCell}<div>${wrCell}</div><span class="score">${sc}</span><button class="x" data-del="${i}" title="삭제">×</button></li>`;
   });
   $("#plist").innerHTML=h;
 }
@@ -300,21 +348,91 @@ function renderResult(){
   const r=results[cur]; if(!r) return;
   $("#tabs").innerHTML=results.map((_,k)=>`<button class="tab${k===cur?" on":""}" data-k="${k}">#${k+1}</button>`).join("");
   const tot=r.sa+r.sb, bp=r.sa/tot*100;
-  const LO=["TOP","JUNGLE","MID","ADC","SUPPORT"], LK={TOP:"탑",JUNGLE:"정글",MID:"미드",ADC:"원딜",SUPPORT:"서폿"};
   const ln=i=>r.lanes&&r.lanes[i];
   const sortIdx=idx=>[...idx].sort((x,y)=>ln(x)&&ln(y)?LO.indexOf(ln(x))-LO.indexOf(ln(y)):score(players[y])-score(players[x]));
   const team=(idx,cls,label,s)=>`<div class="team ${cls}"><div class="th">${label}<small>평균 ${Math.round(s/5)} · 합 ${Math.round(s)}</small></div>${
-    sortIdx(idx).map(i=>[i,players[i]]).map(([i,p])=>`<div class="tm">${ln(i)?`<span class="lane">${LK[ln(i)]}</span>`:""}${avatar(p)}${emb(p)}<div class="n"><b>${esc(p.id.split("#")[0])}</b><span>${tierText(p)}${p.tier?" "+(p.lp||0)+"LP":""}</span>${lastBadge(p)}</div><span class="sc">${score(p)}</span></div>`).join("")}</div>`;
+    sortIdx(idx).map(i=>[i,players[i]]).map(([i,p])=>`<div class="tm">${ln(i)?`<span class="lane">${LK[ln(i)]}</span>`:""}${avatar(p)}${emb(p)}<div class="n"><b>${esc(p.id.split("#")[0])}</b><span>${tierText(p)}${p.tier?" "+(p.lp||0)+"LP":""}</span>${lastBadge(p)}</div><span class="sc">${score(p)-lanePen(p,ln(i))}</span></div>`).join("")}</div>`;
   $("#result").innerHTML=`
     <div class="gauge"><div class="lbl"><span class="b">블루팀 ${bp.toFixed(1)}%</span><span class="r">${(100-bp).toFixed(1)}% 레드팀</span></div>
       <div class="g"><div class="b" style="width:${bp}%"></div><div class="r"></div></div>
       <div class="diff">팀 점수 차이 <b>${Math.round(Math.abs(r.sa-r.sb))}</b>점 ${Math.abs(r.sa-r.sb)<50?"· 거의 완벽한 밸런스 👍":""}</div></div>
+    ${matchups(r)}
     <div class="teams">${team(r.a,"blue","블루팀",r.sa)}${team(r.b,"red","레드팀",r.sb)}</div>
     <div class="res-foot"><button class="btn btn-g" id="copyBtn" style="flex:1">📋 디스코드용 복사</button><button class="btn btn-g" id="swapBtn" style="flex:1">⇄ 진영 바꾸기</button></div>`;
 }
 
+function matchups(r){
+  if(!r.lanes) return "";
+  const rows=LO.map(L=>{
+    const bi=r.a.find(i=>r.lanes[i]===L), ri=r.b.find(i=>r.lanes[i]===L);
+    if(bi==null||ri==null) return "";
+    const pb=players[bi], pr=players[ri];
+    const eb=score(pb)-lanePen(pb,L), er=score(pr)-lanePen(pr,L), d=eb-er;
+    const bw=Math.max(8,Math.min(92,eb/(eb+er)*100));
+    const adv=Math.abs(d)<50?`<span class="adv e">비슷</span>`:d>0?`<span class="adv b">◀ 블루 우세 +${Math.round(d)}</span>`:`<span class="adv r">레드 우세 +${Math.round(-d)} ▶</span>`;
+    const side=(p,e,cls,res)=>`<div class="mside ${cls} ${res}">${emb(p)}<div class="n"><b>${esc(p.id.split("#")[0])}${prefBadge(p,L)}</b><span>${tierText(p)} · ${Math.round(e)}</span></div></div>`;
+    const rb=Math.abs(d)<50?"":d>0?"win":"lose", rr=Math.abs(d)<50?"":d>0?"lose":"win";
+    return `<div class="mrow">${side(pb,eb,"",rb)}<div class="mmid"><div class="ln">${LK[L]}</div><div class="mbar"><div class="b" style="width:${bw}%"></div><div class="r"></div></div>${adv}</div>${side(pr,er,"r",rr)}</div>`;
+  }).join("");
+  if(!rows) return "";
+  const wins=LO.map(L=>{const bi=r.a.find(i=>r.lanes[i]===L),ri=r.b.find(i=>r.lanes[i]===L);
+    if(bi==null||ri==null) return 0; const d=(score(players[bi])-lanePen(players[bi],L))-(score(players[ri])-lanePen(players[ri],L)); return Math.abs(d)<50?0:Math.sign(d);});
+  const bW=wins.filter(x=>x>0).length, rW=wins.filter(x=>x<0).length;
+  return `<div class="mu"><h4>⚔️ 라인별 맞대결 · 블루 우세 ${bW}라인 / 레드 우세 ${rW}라인</h4>${rows}</div>`;
+}
+
+/* ───── 라인 고정 팀 나누기 (라인당 2명 → 16가지) ───── */
+function lanesReady(){
+  return players.length===10 && LO.every(L=>players.filter(p=>p.lane===L).length===2);
+}
+function balanceLanes(){
+  const by={}; LO.forEach(L=>by[L]=players.map((p,i)=>p.lane===L?i:-1).filter(i=>i>=0));
+  const eff=players.map(p=>score(p)-lanePen(p,p.lane)), lanes=players.map(p=>p.lane), out=[];
+  for(let m=0;m<16;m++){
+    const a=[by.TOP[0]], b=[by.TOP[1]];
+    LO.slice(1).forEach((L,j)=>{let [x,y]=by[L]; if(m>>j&1)[x,y]=[y,x]; a.push(x); b.push(y);});
+    const sa=a.reduce((s,i)=>s+eff[i],0), sb=b.reduce((s,i)=>s+eff[i],0);
+    out.push({a,b,sa,sb,lanes,cost:Math.abs(sa-sb)});
+  }
+  return out.sort((x,y)=>x.cost-y.cost).slice(0,3);
+}
+
+/* ───── 라인 자동 배정 팀 나누기 (126가지 × 팀별 최적 라인) ───── */
+const PERMS=(function perm(a){return a.length<=1?[a]:a.flatMap((x,i)=>perm([...a.slice(0,i),...a.slice(i+1)]).map(r=>[x,...r]));})(LO);
+function bestLanes(team){
+  let best=null;
+  for(const pm of PERMS){
+    let ok=true, pen=0;
+    for(let k=0;k<5;k++){ const p=players[team[k]];
+      if(p.lane && p.lane!==pm[k]){ok=false;break;}       // 직접 고른 라인은 고정
+      pen+=lanePen(p,pm[k]); }
+    if(ok && (!best||pen<best.pen)){ best={pen,pm}; if(pen===0) break; }
+  }
+  return best;
+}
+function balanceAuto(){
+  const out=[];
+  for(let m=0;m<1024;m++){
+    if(!(m&1)) continue;
+    let c=0; for(let k=0;k<10;k++) if(m>>k&1) c++;
+    if(c!==5) continue;
+    const a=[],b=[]; for(let k=0;k<10;k++) (m>>k&1?a:b).push(k);
+    const ba=bestLanes(a), bb=bestLanes(b); if(!ba||!bb) continue;
+    const lanes=new Array(10); a.forEach((i,k)=>lanes[i]=ba.pm[k]); b.forEach((i,k)=>lanes[i]=bb.pm[k]);
+    const eff=i=>score(players[i])-lanePen(players[i],lanes[i]);
+    const sa=a.reduce((s,i)=>s+eff(i),0), sb=b.reduce((s,i)=>s+eff(i),0);
+    out.push({a,b,sa,sb,lanes,cost:Math.abs(sa-sb)+0.5*(ba.pen+bb.pen)});
+  }
+  return out.sort((x,y)=>x.cost-y.cost).slice(0,3);
+}
+
 /* ───── 팀 나누기: 126가지 전수 탐색 ───── */
 function balance(){
+  for(const L of LO) if(players.filter(p=>p.lane===L).length>2){ toast(`${LK[L]}에 3명 이상 골랐어요`); return; }
+  results = lanesReady() ? balanceLanes() : balanceAuto();
+  if(!results.length){ toast("라인 조건을 만족하는 조합이 없어요"); return; }
+  $("#fromBot")?.remove(); cur=0; $("#resBox").style.display=""; renderResult();
+  $("#resBox").scrollIntoView({behavior:"smooth",block:"start"}); return;
   const s=players.map(score), out=[];
   for(let m=0;m<1024;m++){
     if(!(m&1)) continue;                                  // 0번은 블루 고정 → 대칭 제거
@@ -360,7 +478,7 @@ let registered=[];
 function renderReg(){
   const have=new Set(players.map(p=>p.id.toLowerCase()));
   $("#regList").innerHTML = registered.length ? registered.map((r,i)=>
-    `<button class="chip${have.has((r.riot_id||"").toLowerCase())?" on":""}" data-r="${i}"><b>${esc(r.discord||r.riot_id)}</b><small>${esc(r.riot_id)} · ${esc(r.server)}</small></button>`).join("")
+    `<button class="chip${have.has((r.riot_id||"").toLowerCase())?" on":""}" data-r="${i}"><b>${esc(r.discord||r.riot_id)}</b><small>${esc(r.riot_id)} · ${esc(r.server)}${r.main_lane?` · ${LK[r.main_lane]||""}${r.sub_lane?"/"+(LK[r.sub_lane]||""):""}`:""}</small></button>`).join("")
     : `<span class="hint" style="margin:0">아직 디코에서 /등록 한 사람이 없어요.</span>`;
 }
 async function loadRegistered(){
@@ -371,7 +489,8 @@ async function loadBotResult(){
   try{
     const r=await fetch("/api/result/"+m[1]); const d=await r.json();
     if(!r.ok) throw new Error(d.error);
-    players=d.players.map(p=>({...p,loading:false,editing:false}));
+    const L0=d.results[0]&&d.results[0].lanes;
+    players=d.players.map((p,i)=>({...p,lane:L0?L0[i]:p.lane,loading:false,editing:false}));
     results=d.results; cur=d.k||0; render();
     $("#resBox").style.display=""; renderResult();
     $("#resBox").insertAdjacentHTML("afterbegin",`<div class="from-bot" id="fromBot">🤖 디스코드 봇에서 나눈 팀이에요</div>`);
@@ -385,7 +504,8 @@ const DEMO=[["원딜왕","KR2","MASTER",null,150,210,180],["탑신병자","KR1",
 
 /* ───── 이벤트 ───── */
 $("#addBtn").onclick=addFromInput;
-$("#demoBtn").onclick=()=>{players=DEMO.map(([n,t,tier,division,lp,wins,losses],i)=>({id:`${n}#${t}`,tier,division,lp,wins,losses,queue:"SOLO",level:30+i*37,last_played:DEMO_DAYS[i]==null?null:Date.now()-DEMO_DAYS[i]*864e5}));results=[];$("#resBox").style.display="none";render();};
+const DEMO_LANES=[["ADC","MID"],["TOP","JUNGLE"],["JUNGLE","TOP"],["MID","SUPPORT"],["JUNGLE","MID"],["TOP","ADC"],["SUPPORT","ADC"],["MID","TOP"],["ADC","SUPPORT"],["SUPPORT","JUNGLE"]];
+$("#demoBtn").onclick=()=>{players=DEMO.map(([n,t,tier,division,lp,wins,losses],i)=>({id:`${n}#${t}`,tier,division,lp,wins,losses,queue:"SOLO",level:30+i*37,last_played:DEMO_DAYS[i]==null?null:Date.now()-DEMO_DAYS[i]*864e5,main_lane:DEMO_LANES[i][0],sub_lane:DEMO_LANES[i][1]}));results=[];$("#resBox").style.display="none";render();};
 $("#clearBtn").onclick=()=>{players=[];results=[];$("#resBox").style.display="none";render();};
 $("#balBtn").onclick=()=>{ $("#fromBot")?.remove(); balance(); };
 $("#regList").addEventListener("click",e=>{const c=e.target.closest(".chip"); if(c) addIds([registered[+c.dataset.r].riot_id]);});
@@ -397,6 +517,11 @@ $("#plist").addEventListener("click",e=>{
 });
 $("#plist").addEventListener("change",e=>{
   const p=players[+e.target.dataset.i]; if(!p) return;
+  if(e.target.classList.contains("lsel")){
+    const L=e.target.value||null;
+    if(L && players.filter(q=>q!==p&&q.lane===L).length>=2){ toast(`${LK[L]}은 이미 2명이에요`); e.target.value=p.lane||""; return; }
+    p.lane=L; render(); return;
+  }
   if(e.target.classList.contains("tsel")){
     const [t,dv]=e.target.value.split("|"); p.tier=t||null; p.division=dv||null; p.queue=p.queue==="FLEX"?"MANUAL":(p.queue||"MANUAL"); p.error=null;
   } else if(e.target.classList.contains("lpin")){ p.lp=Math.max(0,+e.target.value||0); p.editing=false; }
@@ -417,10 +542,44 @@ $("#resBox").addEventListener("click",e=>{
 /* ───── 시작 ───── */
 try{ if(localStorage.getItem("theme")==="dark") document.body.classList.add("dark"); }catch(e){}
 fetch("https://ddragon.leagueoflegends.com/api/versions.json").then(r=>r.json()).then(v=>{ddv=v[0];render();}).catch(()=>{});
-fetch("/api/status").then(r=>r.json()).then(d=>{apiOn=!!d.api; if(d.bot){loadRegistered(); loadBotResult();}}).catch(()=>{apiOn=false;}).finally(()=>{
+fetch("/api/status").then(r=>r.json()).then(d=>{apiOn=!!d.api; if(d.bot){loadRegistered(); loadBotResult(); pollLobbies(); setInterval(pollLobbies,5000);}}).catch(()=>{apiOn=false;}).finally(()=>{
   $("#apiDot").classList.toggle("ok",apiOn);
   $("#apiText").textContent=apiOn?"전적 자동 조회 켜짐":"자동 조회 꺼짐 · 티어 직접 입력 모드";
 });
+/* ───── 디스코드 모집 현황 (5초마다 갱신) ───── */
+let lobbies=[], lobbySel=null;
+function slotHtml(p,L){
+  if(!p) return `<div class="slot empty">빈자리</div>`;
+  return `<div class="slot">${emb(p)}<div class="n"><b>${esc(p.discord||p.id.split("#")[0])}${prefBadge(p,L)}</b><span>${esc(p.id)} · ${tierText(p)}</span></div><span class="sc">${Math.round(score(p)-lanePen(p,L))}</span></div>`;
+}
+function renderLobbies(){
+  if(!lobbies.length){ $("#lobbyBox").style.display="none"; return; }
+  $("#lobbyBox").style.display="";
+  if(!lobbies.some(l=>l.id===lobbySel)) lobbySel=lobbies[0].id;
+  const lob=lobbies.find(l=>l.id===lobbySel);
+  $("#lobbyTabs").innerHTML=lobbies.length>1?lobbies.map((l,k)=>`<button class="tab${l.id===lobbySel?" on":""}" data-lob="${esc(l.id)}">${esc(l.host)} ${l.count}/10</button>`).join(""):"";
+  $("#lobbyMeta").textContent=`· ${lob.guild?lob.guild+" · ":""}${lob.host}${lob.channel?" · #"+lob.channel:""} · ${lob.count}/10`;
+  $("#lobbyBody").innerHTML=LO.map(L=>{const s=lob.slots[L]||[];
+      return `<div class="lrow"><span class="lname">${LK[L]} ${s.length}/2</span>${slotHtml(s[0],L)}${slotHtml(s[1],L)}</div>`;}).join("")+
+    `<div class="lfoot"><span class="grow">${lob.count===10?"✅ 10명 모두 모였어요":"디스코드에서 라인 버튼으로 참가하면 여기에 바로 떠요"}</span>
+      ${lob.result?`<button class="btn btn-g" data-res="${esc(lob.result)}">🤖 봇 결과 보기</button>`:""}
+      <button class="btn btn-g" id="loadLobby"${lob.count?"":" disabled"}>⬇ 이 인원 불러오기</button></div>`;
+}
+async function pollLobbies(){
+  try{ lobbies=await (await fetch("/api/lobbies")).json(); renderLobbies(); }catch(e){}
+}
+$("#lobbyBox").addEventListener("click",e=>{
+  const t=e.target.closest("button"); if(!t) return;
+  if(t.dataset.lob){ lobbySel=t.dataset.lob; renderLobbies(); }
+  else if(t.dataset.res){ location.hash="r="+t.dataset.res; }
+  else if(t.id==="loadLobby"){
+    const lob=lobbies.find(l=>l.id===lobbySel); if(!lob) return;
+    players=LO.flatMap(L=>(lob.slots[L]||[]).map(p=>({...p,lane:L,loading:false,editing:false})));
+    results=[]; $("#resBox").style.display="none"; render();
+    toast(players.length===10?"불러왔어요 · 팀 나누기를 누르세요":`${players.length}명 불러왔어요`);
+  }
+});
+
 window.addEventListener("hashchange",loadBotResult);
 render();
 </script>
