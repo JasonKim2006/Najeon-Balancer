@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>내전메이커 · 롤 내전 팀 밸런서</title>
+<style>
+:root{
+  --bg:#eef0f6; --panel:#ffffff; --panel2:#f6f7fb; --line:#e3e5ee; --text:#2c2e3e; --sub:#8a8ea3;
+  --accent:#5d5fef; --accent2:#7b7dff; --accent-soft:#ecebff;
+  --blue:#4b7bec; --blue-soft:#eaf1ff; --red:#e8505b; --red-soft:#ffecee;
+  --win:#4b7bec; --lose:#e8505b; --shadow:0 1px 3px rgba(20,24,60,.06);
+}
+body.dark{
+  --bg:#16171f; --panel:#1f2130; --panel2:#262839; --line:#30334a; --text:#e6e8f2; --sub:#8f93ad;
+  --accent-soft:#2c2d52; --blue-soft:#1f2a47; --red-soft:#3a2128; --shadow:none;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,BlinkMacSystemFont,"Apple SD Gothic Neo","Pretendard","Noto Sans KR","Malgun Gothic",sans-serif;
+  background:var(--bg);color:var(--text);font-size:13px;transition:background .2s}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer;border:none;background:none}
+
+/* 헤더 */
+.top{background:linear-gradient(90deg,#4b4dd8,#6a5cf5);color:#fff}
+.top .in{max-width:1080px;margin:0 auto;display:flex;align-items:center;gap:28px;height:56px;padding:0 16px}
+.logo{font-weight:800;font-size:19px;letter-spacing:-.5px;display:flex;align-items:center;gap:8px}
+.logo .mark{width:26px;height:26px;border-radius:7px;background:#fff;color:#5d5fef;display:grid;place-items:center;font-size:13px;font-weight:900}
+.nav{display:flex;gap:4px;flex:1}
+.nav a{color:#fff;opacity:.75;text-decoration:none;padding:6px 12px;border-radius:6px;font-weight:600}
+.nav a.on,.nav a:hover{opacity:1;background:rgba(255,255,255,.14)}
+.icon-btn{color:#fff;width:34px;height:34px;border-radius:8px;display:grid;place-items:center;background:rgba(255,255,255,.12)}
+.region{background:rgba(255,255,255,.15);border-radius:6px;padding:4px 10px;font-weight:700;font-size:12px}
+
+/* 히어로 */
+.hero{background:linear-gradient(180deg,#6a5cf5 0,#7466f2 60%,var(--bg) 100%);padding:28px 16px 40px;margin-bottom:-28px}
+body.dark .hero{background:linear-gradient(180deg,#2b2a63 0,var(--bg) 100%)}
+.hero .in{max-width:1080px;margin:0 auto}
+.hero h1{color:#fff;font-size:24px;font-weight:800;letter-spacing:-.5px}
+.hero p{color:rgba(255,255,255,.8);margin-top:6px}
+
+.wrap{max-width:1080px;margin:0 auto;padding:16px;display:grid;grid-template-columns:330px 1fr;gap:12px}
+@media(max-width:860px){.wrap{grid-template-columns:1fr}.nav{display:none}}
+.box{background:var(--panel);border-radius:8px;box-shadow:var(--shadow);border:1px solid var(--line)}
+.box-h{display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border-bottom:1px solid var(--line);font-weight:700;font-size:14px}
+.box-h small{font-weight:500;color:var(--sub);font-size:12px}
+.box-b{padding:14px}
+
+textarea{width:100%;height:190px;resize:vertical;border:1px solid var(--line);border-radius:6px;padding:10px;background:var(--panel2);line-height:1.6;outline:none}
+textarea:focus{border-color:var(--accent)}
+.hint{color:var(--sub);font-size:11.5px;margin-top:8px;line-height:1.5}
+.btn{height:38px;border-radius:6px;font-weight:700;padding:0 14px}
+.btn-p{background:var(--accent);color:#fff;width:100%;margin-top:10px}
+.btn-p:hover{background:var(--accent2)}
+.btn-p:disabled{opacity:.45;cursor:default}
+.btn-g{background:var(--panel2);border:1px solid var(--line);color:var(--sub);font-size:12px;height:30px;padding:0 10px}
+.btn-g:hover{color:var(--text)}
+.row-btns{display:flex;gap:6px;margin-top:8px}
+.row-btns .btn-g{flex:1}
+.status{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--sub);margin-top:12px}
+.dot{width:8px;height:8px;border-radius:50%;background:#bbb}
+.dot.ok{background:#2ecc71}
+
+/* 플레이어 리스트 */
+.plist{list-style:none}
+.prow{display:grid;grid-template-columns:22px 38px 1.4fr 1.2fr 1fr 60px 26px;align-items:center;gap:10px;padding:9px 14px;border-bottom:1px solid var(--line)}
+.prow:last-child{border-bottom:none}
+.prow.head{font-size:11.5px;color:var(--sub);padding:8px 14px;background:var(--panel2)}
+.num{color:var(--sub);font-weight:700;text-align:center}
+.av{width:38px;height:38px;border-radius:50%;background:var(--accent-soft);color:var(--accent);display:grid;place-items:center;font-weight:800;overflow:hidden;position:relative;flex-shrink:0}
+.av img{width:100%;height:100%;object-fit:cover}
+.av .lv{position:absolute;bottom:-2px;left:50%;transform:translateX(-50%);background:#2c2e3e;color:#fff;font-size:9px;padding:0 4px;border-radius:6px;line-height:13px}
+.name b{display:block;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.name span{color:var(--sub);font-size:11.5px}
+.tier{display:flex;align-items:center;gap:8px}
+.emb{width:30px;height:30px;border-radius:50%;display:grid;place-items:center;font-size:11px;font-weight:900;color:#fff;flex-shrink:0;box-shadow:inset 0 -3px 0 rgba(0,0,0,.18)}
+.tier b{display:block;font-size:12.5px}
+.tier span{font-size:11.5px;color:var(--sub)}
+.tier select{border:1px solid var(--line);background:var(--panel2);border-radius:4px;font-size:11.5px;padding:2px}
+.tier input{width:48px;border:1px solid var(--line);background:var(--panel2);border-radius:4px;font-size:11.5px;padding:2px 4px;margin-left:2px}
+.wr .bar{display:flex;height:14px;border-radius:3px;overflow:hidden;font-size:10px;color:#fff;font-weight:700;line-height:14px}
+.wr .bar i{font-style:normal;padding:0 4px;white-space:nowrap}
+.wr .w{background:var(--win)} .wr .l{background:var(--lose);text-align:right;flex:1}
+.wr span{font-size:11.5px;color:var(--sub);display:block;margin-top:3px}
+.wr span em{font-style:normal;font-weight:700}
+.score{font-weight:800;text-align:right;font-variant-numeric:tabular-nums}
+.x{color:var(--sub);font-size:16px;width:24px;height:24px;border-radius:4px}
+.x:hover{background:var(--panel2);color:var(--red)}
+.edit{color:var(--accent);font-size:11px;font-weight:700;margin-left:4px}
+.spin{width:14px;height:14px;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:s .7s linear infinite;display:inline-block;vertical-align:middle}
+@keyframes s{to{transform:rotate(360deg)}}
+.err{color:var(--red);font-size:11.5px}
+.last{display:inline-block;font-size:10.5px;font-weight:700;padding:1px 6px;border-radius:9px;margin-left:4px;white-space:nowrap}
+.last.fresh{background:#e3f7ec;color:#1f9d55}.last.warm{background:#fff4dd;color:#c07d10}.last.cold{background:var(--red-soft);color:var(--red)}
+body.dark .last.fresh{background:#173826}body.dark .last.warm{background:#3a2f16}
+.empty{padding:46px 14px;text-align:center;color:var(--sub);line-height:1.7}
+.count{font-size:12px;color:var(--sub)}
+.count b{color:var(--accent)}
+
+/* 결과 */
+.tabs{display:flex;gap:4px}
+.tab{padding:5px 12px;border-radius:5px;font-size:12px;font-weight:700;color:var(--sub);background:var(--panel2);border:1px solid var(--line)}
+.tab.on{background:var(--accent);color:#fff;border-color:var(--accent)}
+.gauge{padding:14px 14px 4px}
+.gauge .lbl{display:flex;justify-content:space-between;font-weight:800;font-size:13px;margin-bottom:6px}
+.gauge .lbl .b{color:var(--blue)} .gauge .lbl .r{color:var(--red)}
+.gauge .g{display:flex;height:10px;border-radius:5px;overflow:hidden;background:var(--panel2)}
+.gauge .g .b{background:var(--blue)} .gauge .g .r{background:var(--red);flex:1}
+.gauge .diff{text-align:center;font-size:12px;color:var(--sub);margin-top:8px}
+.gauge .diff b{color:var(--text)}
+.teams{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:14px}
+@media(max-width:560px){.teams{grid-template-columns:1fr}}
+.team{border-radius:6px;overflow:hidden;border:1px solid var(--line)}
+.team .th{display:flex;justify-content:space-between;align-items:center;padding:9px 12px;font-weight:800}
+.team.blue .th{background:var(--blue-soft);color:var(--blue);border-left:4px solid var(--blue)}
+.team.red .th{background:var(--red-soft);color:var(--red);border-left:4px solid var(--red)}
+.team .th small{font-weight:600;color:var(--sub);font-size:11.5px}
+.tm{display:flex;align-items:center;gap:9px;padding:8px 12px;border-top:1px solid var(--line)}
+.tm .av{width:30px;height:30px;font-size:12px}
+.tm .emb{width:24px;height:24px;font-size:9.5px}
+.tm .n{flex:1;min-width:0}
+.tm .n b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12.5px}
+.tm .n span{font-size:11px;color:var(--sub)}
+.tm .sc{font-weight:700;font-size:12px;color:var(--sub);font-variant-numeric:tabular-nums}
+.res-foot{display:flex;gap:6px;padding:0 14px 14px}
+.toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%) translateY(20px);background:#2c2e3e;color:#fff;padding:10px 18px;border-radius:8px;opacity:0;transition:.25s;pointer-events:none;font-weight:600}
+.toast.on{opacity:1;transform:translateX(-50%)}
+.mt{margin-top:12px}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{border:1px solid var(--line);background:var(--panel2);border-radius:16px;padding:5px 10px;font-size:12px;text-align:left;line-height:1.3}
+.chip:hover{border-color:var(--accent);color:var(--accent)}
+.chip.on{opacity:.4;pointer-events:none}
+.chip small{display:block;color:var(--sub);font-size:10.5px}
+.from-bot{background:var(--accent-soft);color:var(--accent);font-size:12px;font-weight:700;padding:8px 14px;border-bottom:1px solid var(--line)}
+footer{max-width:1080px;margin:10px auto 30px;padding:0 16px;color:var(--sub);font-size:11px;line-height:1.6}
+</style>
+</head>
+<body>
+<header class="top"><div class="in">
+  <div class="logo"><div class="mark">내</div>내전메이커</div>
+  <nav class="nav"><a class="on" href="#">팀 밸런서</a><a href="#" onclick="return false" style="opacity:.4">기록 (준비중)</a></nav>
+  <span class="region">LoL</span>
+  <button class="icon-btn" id="themeBtn" title="다크 모드">🌙</button>
+</div></header>
+
+<section class="hero"><div class="in">
+  <h1>내전 팀 밸런서</h1>
+  <p>로비 채팅을 그대로 붙여넣으면 솔랭 티어·승률로 가장 공정한 5:5를 찾아드려요.</p>
+</div></section>
+
+<main class="wrap">
+  <!-- 왼쪽: 입력 -->
+  <div>
+    <div class="box">
+      <div class="box-h">플레이어 입력 <small>최대 10명</small></div>
+      <div class="box-b">
+        <textarea id="input" placeholder="Hide on bush#KR1 님이 로비에 참가하셨습니다.&#10;친구닉#KR1 님이 로비에 참가하셨습니다.&#10;...&#10;&#10;또는 줄/쉼표로 구분한 Riot ID"></textarea>
+        <div class="hint">로비 채팅, 줄바꿈, 쉼표 구분 모두 인식해요. <b>#태그</b>까지 꼭 넣어주세요.</div>
+        <button class="btn btn-p" id="addBtn">전적 불러오기</button>
+        <div class="row-btns">
+          <button class="btn btn-g" id="demoBtn">예시 데이터</button>
+          <button class="btn btn-g" id="clearBtn">전체 삭제</button>
+        </div>
+        <div class="status"><span class="dot" id="apiDot"></span><span id="apiText">서버 확인 중…</span></div>
+      </div>
+    </div>
+    <div class="box mt" id="regBox" style="display:none">
+      <div class="box-h">디스코드 등록 플레이어 <small>클릭해서 추가</small></div>
+      <div class="box-b chips" id="regList"></div>
+    </div>
+    <div class="box mt">
+      <div class="box-h">점수 계산 방식</div>
+      <div class="box-b hint" style="margin:0">
+        티어를 LP로 환산 (디비전 1칸 = 100, 마스터 0LP = 2800) 한 뒤 승률로 보정해요.
+        판수가 적으면 승률을 50% 쪽으로 당겨서 계산해요. 자랭만 있으면 −100.<br><br>마지막 솔랭이 2주보다 오래됐으면 하루에 1점씩, 최대 150점까지 깎아요 (오래 쉬면 손이 굳으니까요).<br><br>
+        126가지 조합을 모두 비교해서 팀 점수 차이가 가장 작은 3개를 추천해요.
+      </div>
+    </div>
+  </div>
+
+  <!-- 오른쪽: 리스트 + 결과 -->
+  <div>
+    <div class="box">
+      <div class="box-h">참가자 <span class="count"><b id="cnt">0</b> / 10</span></div>
+      <ul class="plist" id="plist"></ul>
+    </div>
+    <button class="btn btn-p" id="balBtn" disabled style="height:44px;font-size:14px">⚖ 팀 나누기</button>
+    <div class="box mt" id="resBox" style="display:none">
+      <div class="box-h">추천 조합 <div class="tabs" id="tabs"></div></div>
+      <div id="result"></div>
+    </div>
+  </div>
+</main>
+<footer>내전메이커는 Riot Games와 무관한 개인 프로젝트이며, Riot API 데이터를 사용합니다.</footer>
+<div class="toast" id="toast"></div>
+
+<script>
+/* ───── 점수 계산 (lol_balancer.py와 동일) ───── */
+const TIERS=["IRON","BRONZE","SILVER","GOLD","PLATINUM","EMERALD","DIAMOND","MASTER","GRANDMASTER","CHALLENGER"];
+const KO={IRON:"아이언",BRONZE:"브론즈",SILVER:"실버",GOLD:"골드",PLATINUM:"플래티넘",EMERALD:"에메랄드",DIAMOND:"다이아몬드",MASTER:"마스터",GRANDMASTER:"그랜드마스터",CHALLENGER:"챌린저"};
+const SHORT={IRON:"I",BRONZE:"B",SILVER:"S",GOLD:"G",PLATINUM:"P",EMERALD:"E",DIAMOND:"D",MASTER:"M",GRANDMASTER:"GM",CHALLENGER:"C"};
+const COLOR={IRON:"#6b605c",BRONZE:"#9a6544",SILVER:"#8a9ea4",GOLD:"#d39a3e",PLATINUM:"#3fa3a0",EMERALD:"#1fa65a",DIAMOND:"#5874d6",MASTER:"#a24ee6",GRANDMASTER:"#d84a4a",CHALLENGER:"#e9b949"};
+const DIV={IV:0,III:1,II:2,I:3};
+const UNRANKED=1300, WR_W=400, PRIOR=20, FLEX_PEN=100;
+const GRACE=14, PER_DAY=1, INACT_MAX=150;   // 2주 이후 하루 1점, 최대 150점 감점
+const daysAgo=ts=>ts?Math.max(0,(Date.now()-ts)/864e5):null;
+const inactPen=ts=>{const d=daysAgo(ts);return d==null?0:Math.min(INACT_MAX,Math.max(0,d-GRACE)*PER_DAY);};
+function lastBadge(p){
+  const d=daysAgo(p.last_played); if(d==null) return "";
+  const t=d<1?"오늘":d<30?Math.floor(d)+"일 전":d<365?Math.floor(d/30)+"달 전":Math.floor(d/365)+"년 전";
+  const c=d<=GRACE?"fresh":d<=60?"warm":"cold";
+  const pen=Math.round(inactPen(p.last_played));
+  return `<span class="last ${c}" title="마지막 솔랭 ${t}${pen?` · −${pen}점`:''}">${t}${pen?` −${pen}`:''}</span>`;
+}
+const isApex=t=>TIERS.indexOf(t)>=7;
+
+function score(p){
+  if(!p.tier) return UNRANKED;
+  let s = isApex(p.tier) ? 2800+(p.lp||0) : TIERS.indexOf(p.tier)*400 + DIV[p.division]*100 + (p.lp||0);
+  const w=p.wins||0, l=p.losses||0;
+  s += ((w+PRIOR*0.5)/(w+l+PRIOR)-0.5)*WR_W;
+  if(p.queue==="FLEX") s-=FLEX_PEN;
+  s-=inactPen(p.last_played);
+  return Math.round(s);
+}
+function tierText(p){
+  if(!p.tier) return "Unranked";
+  return isApex(p.tier) ? `${KO[p.tier]}` : `${KO[p.tier]} ${4-DIV[p.division]}`;
+}
+
+/* ───── 상태 ───── */
+let players=[], apiOn=false, results=[], cur=0, ddv=null;
+const $=s=>document.querySelector(s);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+function toast(msg){const t=$("#toast");t.textContent=msg;t.classList.add("on");clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove("on"),1800);}
+
+/* 로비 채팅 / 목록 파싱 */
+function parseIds(text){
+  const out=[];
+  text.split(/\n|,/).forEach(line=>{
+    line=line.replace(/님이 (로비에 )?참가하셨습니다\.?|님이 방에 참가했습니다\.?|joined the lobby\.?/gi,"").trim();
+    const m=line.match(/^(.{1,16}?)\s*#\s*([^\s#]{2,5})$/);
+    if(m) out.push(`${m[1].trim()}#${m[2]}`);
+  });
+  return [...new Set(out)];
+}
+
+/* ───── 렌더링 ───── */
+function avatar(p){
+  const init=esc(p.id[0]||"?");
+  const img = (p.icon!=null && ddv) ? `<img src="https://ddragon.leagueoflegends.com/cdn/${ddv}/img/profileicon/${p.icon}.png" onerror="this.remove()" alt="">` : "";
+  const lv = p.level ? `<span class="lv">${p.level}</span>` : "";
+  return `<div class="av">${init}${img}${lv}</div>`;
+}
+function emb(p){
+  if(!p.tier) return `<div class="emb" style="background:#b8bccb">-</div>`;
+  return `<div class="emb" style="background:${COLOR[p.tier]}">${SHORT[p.tier]}${isApex(p.tier)?"":4-DIV[p.division]}</div>`;
+}
+function tierOptions(p){
+  let o=`<option value="">언랭</option>`;
+  TIERS.forEach(t=>{
+    if(isApex(t)) o+=`<option value="${t}|"${p.tier===t?" selected":""}>${KO[t]}</option>`;
+    else ["IV","III","II","I"].forEach(d=>o+=`<option value="${t}|${d}"${p.tier===t&&p.division===d?" selected":""}>${KO[t]} ${4-DIV[d]}</option>`);
+  });
+  return o;
+}
+
+function render(){
+  if(typeof registered!=="undefined" && registered.length) renderReg();
+  $("#cnt").textContent=players.length;
+  $("#balBtn").disabled = players.length!==10 || players.some(p=>p.loading);
+  if(!players.length){
+    $("#plist").innerHTML=`<li class="empty">아직 참가자가 없어요.<br>왼쪽에 로비 채팅을 붙여넣거나 <b>예시 데이터</b>를 눌러보세요.</li>`;
+    return;
+  }
+  let h=`<li class="prow head"><span>#</span><span></span><span>소환사</span><span>솔로랭크</span><span>승률</span><span style="text-align:right">점수</span><span></span></li>`;
+  players.forEach((p,i)=>{
+    const [name,tag]=p.id.split("#");
+    let tierCell, wrCell="", sc="";
+    if(p.loading){ tierCell=`<span class="spin"></span>`; }
+    else if(p.editing){
+      tierCell=`<div class="tier"><div><select data-i="${i}" class="tsel">${tierOptions(p)}</select><input type="number" min="0" data-i="${i}" class="lpin" value="${p.lp||0}" title="LP"></div></div>`;
+    } else {
+      tierCell=`<div class="tier">${emb(p)}<div><b>${tierText(p)}${p.queue==="FLEX"?' <span>(자랭)</span>':''}</b><span>${p.tier?(p.lp||0)+" LP":"&nbsp;"}</span><button class="edit" data-i="${i}">수정</button></div></div>`;
+    }
+    if(p.error) wrCell=`<span class="err">${esc(p.error)}</span>`;
+    else if(!p.loading){
+      const w=p.wins||0,l=p.losses||0,g=w+l;
+      wrCell = g ? `<div class="wr"><div class="bar"><i class="w" style="width:${w/g*100}%">${w}W</i><i class="l">${l}L</i></div><span><em style="color:${w/g>=.6?'var(--red)':'var(--text)'}">${Math.round(w/g*100)}%</em> · ${g}게임</span></div>` : `<span class="hint" style="margin:0">기록 없음</span>`;
+      sc=score(p);
+    }
+    h+=`<li class="prow"><span class="num">${i+1}</span>${avatar(p)}<div class="name"><b>${esc(name)}</b><span>#${esc(tag||"")}</span>${lastBadge(p)}</div>${tierCell}<div>${wrCell}</div><span class="score">${sc}</span><button class="x" data-del="${i}" title="삭제">×</button></li>`;
+  });
+  $("#plist").innerHTML=h;
+}
+
+function renderResult(){
+  const r=results[cur]; if(!r) return;
+  $("#tabs").innerHTML=results.map((_,k)=>`<button class="tab${k===cur?" on":""}" data-k="${k}">#${k+1}</button>`).join("");
+  const tot=r.sa+r.sb, bp=r.sa/tot*100;
+  const team=(idx,cls,label,s)=>`<div class="team ${cls}"><div class="th">${label}<small>평균 ${Math.round(s/5)} · 합 ${Math.round(s)}</small></div>${
+    idx.map(i=>players[i]).sort((a,b)=>score(b)-score(a)).map(p=>`<div class="tm">${avatar(p)}${emb(p)}<div class="n"><b>${esc(p.id.split("#")[0])}</b><span>${tierText(p)}${p.tier?" "+(p.lp||0)+"LP":""}</span>${lastBadge(p)}</div><span class="sc">${score(p)}</span></div>`).join("")}</div>`;
+  $("#result").innerHTML=`
+    <div class="gauge"><div class="lbl"><span class="b">블루팀 ${bp.toFixed(1)}%</span><span class="r">${(100-bp).toFixed(1)}% 레드팀</span></div>
+      <div class="g"><div class="b" style="width:${bp}%"></div><div class="r"></div></div>
+      <div class="diff">팀 점수 차이 <b>${Math.round(Math.abs(r.sa-r.sb))}</b>점 ${Math.abs(r.sa-r.sb)<50?"· 거의 완벽한 밸런스 👍":""}</div></div>
+    <div class="teams">${team(r.a,"blue","블루팀",r.sa)}${team(r.b,"red","레드팀",r.sb)}</div>
+    <div class="res-foot"><button class="btn btn-g" id="copyBtn" style="flex:1">📋 디스코드용 복사</button><button class="btn btn-g" id="swapBtn" style="flex:1">⇄ 진영 바꾸기</button></div>`;
+}
+
+/* ───── 팀 나누기: 126가지 전수 탐색 ───── */
+function balance(){
+  const s=players.map(score), out=[];
+  for(let m=0;m<1024;m++){
+    if(!(m&1)) continue;                                  // 0번은 블루 고정 → 대칭 제거
+    let c=0; for(let k=0;k<10;k++) if(m>>k&1) c++;
+    if(c!==5) continue;
+    const a=[],b=[]; for(let k=0;k<10;k++) (m>>k&1?a:b).push(k);
+    const sa=a.reduce((x,i)=>x+s[i],0), sb=b.reduce((x,i)=>x+s[i],0);
+    const ace=Math.abs(Math.max(...a.map(i=>s[i]))-Math.max(...b.map(i=>s[i])));
+    out.push({a,b,sa,sb,cost:Math.abs(sa-sb)+0.1*ace});
+  }
+  out.sort((x,y)=>x.cost-y.cost);
+  results=out.slice(0,3); cur=0;
+  $("#resBox").style.display=""; renderResult();
+  $("#resBox").scrollIntoView({behavior:"smooth",block:"start"});
+}
+
+/* ───── 데이터 불러오기 ───── */
+async function fetchPlayer(p){
+  try{
+    const r=await fetch("/api/player?id="+encodeURIComponent(p.id));
+    const d=await r.json();
+    if(!r.ok) throw new Error(d.error||"조회 실패");
+    Object.assign(p,d);
+  }catch(e){ p.error=e.message; p.tier=null; }
+  p.loading=false; render();
+}
+
+async function addFromInput(){ const ok=await addIds(parseIds($("#input").value)); if(ok) $("#input").value=""; }
+async function addIds(ids){
+  if(!ids.length){toast("Riot ID(닉네임#태그)를 찾지 못했어요");return false;}
+  const exist=new Set(players.map(p=>p.id.toLowerCase()));
+  const fresh=ids.filter(id=>!exist.has(id.toLowerCase())).slice(0,10-players.length);
+  if(!fresh.length){toast(players.length>=10?"이미 10명이에요":"이미 추가된 플레이어예요");return false;}
+  const added=fresh.map(id=>({id,tier:null,loading:apiOn,editing:!apiOn}));
+  players.push(...added); render();
+  if(!apiOn){toast("자동 조회가 꺼져 있어요 · 티어를 직접 골라주세요");return true;}
+  for(const p of added) await fetchPlayer(p);              // 순서대로 (요청 제한 대비)
+  return true;
+}
+
+/* ───── 디스코드 봇 연동 ───── */
+let registered=[];
+function renderReg(){
+  const have=new Set(players.map(p=>p.id.toLowerCase()));
+  $("#regList").innerHTML = registered.length ? registered.map((r,i)=>
+    `<button class="chip${have.has((r.riot_id||"").toLowerCase())?" on":""}" data-r="${i}"><b>${esc(r.discord||r.riot_id)}</b><small>${esc(r.riot_id)} · ${esc(r.server)}</small></button>`).join("")
+    : `<span class="hint" style="margin:0">아직 디코에서 /등록 한 사람이 없어요.</span>`;
+}
+async function loadRegistered(){
+  try{ registered=await (await fetch("/api/registered")).json(); $("#regBox").style.display=""; renderReg(); }catch(e){}
+}
+async function loadBotResult(){
+  const m=location.hash.match(/^#r=([\w-]+)/); if(!m) return;
+  try{
+    const r=await fetch("/api/result/"+m[1]); const d=await r.json();
+    if(!r.ok) throw new Error(d.error);
+    players=d.players.map(p=>({...p,loading:false,editing:false}));
+    results=d.results; cur=d.k||0; render();
+    $("#resBox").style.display=""; renderResult();
+    $("#resBox").insertAdjacentHTML("afterbegin",`<div class="from-bot" id="fromBot">🤖 디스코드 봇에서 나눈 팀이에요</div>`);
+  }catch(e){ toast(e.message||"결과를 불러오지 못했어요"); }
+}
+
+const DEMO_DAYS=[1,3,40,0,12,95,7,null,2,200];
+const DEMO=[["원딜왕","KR2","MASTER",null,150,210,180],["탑신병자","KR1","DIAMOND","I",45,140,121],["부캐임","KR1","EMERALD","I",0,38,22],
+ ["미드고자","KR1","EMERALD","III",20,301,295],["정글러","0000","PLATINUM","I",80,88,80],["플레찍음","KR1","PLATINUM","III",30,152,149],
+ ["서폿장인","KR1","GOLD","II",50,410,388],["칼바람전문","KR1",null,null,0,0,0],["골드탈출","KR1","GOLD","IV",90,96,104],["뉴비","KR1","SILVER","IV",10,25,31]];
+
+/* ───── 이벤트 ───── */
+$("#addBtn").onclick=addFromInput;
+$("#demoBtn").onclick=()=>{players=DEMO.map(([n,t,tier,division,lp,wins,losses],i)=>({id:`${n}#${t}`,tier,division,lp,wins,losses,queue:"SOLO",level:30+i*37,last_played:DEMO_DAYS[i]==null?null:Date.now()-DEMO_DAYS[i]*864e5}));results=[];$("#resBox").style.display="none";render();};
+$("#clearBtn").onclick=()=>{players=[];results=[];$("#resBox").style.display="none";render();};
+$("#balBtn").onclick=()=>{ $("#fromBot")?.remove(); balance(); };
+$("#regList").addEventListener("click",e=>{const c=e.target.closest(".chip"); if(c) addIds([registered[+c.dataset.r].riot_id]);});
+$("#themeBtn").onclick=()=>{document.body.classList.toggle("dark");try{localStorage.setItem("theme",document.body.classList.contains("dark")?"dark":"light")}catch(e){}};
+$("#plist").addEventListener("click",e=>{
+  const d=e.target.dataset;
+  if(d.del!=null){players.splice(+d.del,1);render();}
+  else if(e.target.classList.contains("edit")){players[+d.i].editing=true;render();}
+});
+$("#plist").addEventListener("change",e=>{
+  const p=players[+e.target.dataset.i]; if(!p) return;
+  if(e.target.classList.contains("tsel")){
+    const [t,dv]=e.target.value.split("|"); p.tier=t||null; p.division=dv||null; p.queue=p.queue==="FLEX"?"MANUAL":(p.queue||"MANUAL"); p.error=null;
+  } else if(e.target.classList.contains("lpin")){ p.lp=Math.max(0,+e.target.value||0); p.editing=false; }
+  render();
+});
+$("#plist").addEventListener("keydown",e=>{if(e.key==="Enter"&&e.target.classList.contains("lpin")) e.target.blur();});
+$("#plist").addEventListener("focusout",e=>{if(e.target.classList.contains("lpin")){const p=players[+e.target.dataset.i];if(p){p.editing=false;setTimeout(render,0);}}});
+$("#resBox").addEventListener("click",e=>{
+  if(e.target.dataset.k!=null){cur=+e.target.dataset.k;renderResult();}
+  else if(e.target.id==="swapBtn"){const r=results[cur];[r.a,r.b,r.sa,r.sb]=[r.b,r.a,r.sb,r.sa];renderResult();}
+  else if(e.target.id==="copyBtn"){
+    const r=results[cur], line=i=>{const p=players[i];return `- ${p.id.split("#")[0]} (${tierText(p)})`;};
+    const txt=`🔵 블루팀 (평균 ${Math.round(r.sa/5)})\n${r.a.map(line).join("\n")}\n\n🔴 레드팀 (평균 ${Math.round(r.sb/5)})\n${r.b.map(line).join("\n")}`;
+    navigator.clipboard.writeText(txt).then(()=>toast("복사했어요! 디스코드에 붙여넣으세요"),()=>toast("복사에 실패했어요"));
+  }
+});
+
+/* ───── 시작 ───── */
+try{ if(localStorage.getItem("theme")==="dark") document.body.classList.add("dark"); }catch(e){}
+fetch("https://ddragon.leagueoflegends.com/api/versions.json").then(r=>r.json()).then(v=>{ddv=v[0];render();}).catch(()=>{});
+fetch("/api/status").then(r=>r.json()).then(d=>{apiOn=!!d.api; if(d.bot){loadRegistered(); loadBotResult();}}).catch(()=>{apiOn=false;}).finally(()=>{
+  $("#apiDot").classList.toggle("ok",apiOn);
+  $("#apiText").textContent=apiOn?"전적 자동 조회 켜짐":"자동 조회 꺼짐 · 티어 직접 입력 모드";
+});
+window.addEventListener("hashchange",loadBotResult);
+render();
+</script>
+</body>
+</html>
