@@ -18,6 +18,7 @@
 """
 from __future__ import annotations
 import asyncio
+import json
 import os
 import secrets
 import sqlite3
@@ -292,7 +293,7 @@ class ResultView(discord.ui.View):
         await inter.followup.send(msg)
 
 
-async def send_result(inter: discord.Interaction, members: list[discord.Member], stats: list[dict],
+async def send_result(inter: discord.Interaction, members: list, stats: list[dict],
                       lanes: list[str] | None = None):
     players = [dict(p, mention=m.mention, did=m.id, discord=m.display_name) for m, p in zip(members, stats)]
     if lanes:                                     # 모집글: 각자 고른 라인 고정
@@ -380,6 +381,8 @@ def public_player(p: dict) -> dict:
 async def h_lobbies(_):
     out = []
     for mid, lob in sorted(active_lobbies.items(), key=lambda kv: -kv[1].created)[:5]:
+        if time.time() - lob.created > LOBBY_KEEP_SEC:
+            continue
         slots = {}
         for L in lb.LANES:
             slots[L] = [dict(public_player(lob.stats[m.id]), discord=m.display_name,
@@ -499,10 +502,33 @@ async def start_web():
 
 
 # ───────────────────────── UI: 모집 로비 ─────────────────────────
+class Ref:
+    """참가자 (재시작 후에도 복원할 수 있게 ID와 이름만 저장)."""
+    def __init__(self, id: int, display_name: str):
+        self.id, self.display_name = int(id), display_name
+
+    @property
+    def mention(self):
+        return f"<@{self.id}>"
+
+    def __eq__(self, other):
+        return getattr(other, "id", None) == self.id
+
+    def __hash__(self):
+        return hash(self.id)
+
+
+db.execute("""CREATE TABLE IF NOT EXISTS lobbies(
+  message_id INTEGER PRIMARY KEY, channel_id INTEGER, host_id INTEGER, host_name TEXT,
+  created REAL, slots TEXT, result_rid TEXT)""")
+db.commit()
+LOBBY_KEEP_SEC = 24 * 3600      # 모집글은 24시간 동안 유지 (봇 재시작해도 복원)
+
+
 class LaneButton(discord.ui.Button):
     def __init__(self, lane: str):
         super().__init__(label=f"{lb.LANE_KO[lane]} 0/2", emoji=lb.LANE_EMOJI[lane],
-                         style=discord.ButtonStyle.secondary, row=0)
+                         style=discord.ButtonStyle.secondary, row=0, custom_id=f"lobby:lane:{lane}")
         self.lane = lane
 
     async def callback(self, inter: discord.Interaction):
@@ -510,14 +536,14 @@ class LaneButton(discord.ui.Button):
 
 
 class Lobby(discord.ui.View):
-    """라인당 2명 선착순. 같은 라인 두 명은 서로 다른 팀으로 나뉨."""
+    """라인당 2명 선착순. 같은 라인 두 명은 서로 다른 팀으로 나뉨. DB에 저장돼서 재시작해도 유지."""
 
-    def __init__(self, host: discord.Member):
-        super().__init__(timeout=6 * 3600)
-        self.host = host
-        self.slots: dict[str, list[discord.Member]] = {L: [] for L in lb.LANES}
+    def __init__(self, host):
+        super().__init__(timeout=None)
+        self.host = Ref(host.id, host.display_name)
+        self.slots: dict[str, list[Ref]] = {L: [] for L in lb.LANES}
         self.stats: dict[int, dict] = {}
-        self.message: discord.Message | None = None
+        self.message = None
         self.lock = asyncio.Lock()
         self.created = time.time()
         self.result_rid: str | None = None
@@ -525,12 +551,43 @@ class Lobby(discord.ui.View):
         for btn in self.lane_buttons.values():
             self.add_item(btn)
 
-    async def on_timeout(self):
-        if self.message:
-            active_lobbies.pop(self.message.id, None)
+    # ── 저장 / 복원
+    def save(self):
+        if not self.message:
+            return
+        slots = {L: [[r.id, r.display_name] for r in v] for L, v in self.slots.items()}
+        db.execute("INSERT OR REPLACE INTO lobbies VALUES(?,?,?,?,?,?,?)",
+                   (self.message.id, self.message.channel.id, self.host.id, self.host.display_name,
+                    self.created, json.dumps(slots, ensure_ascii=False), self.result_rid))
+        db.commit()
+
+    @classmethod
+    def restore(cls, row):
+        mid, cid, hid, hname, created, slots, rid = row
+        ch = client.get_channel(cid)
+        if ch is None:
+            return None
+        lob = cls(Ref(hid, hname))
+        lob.created, lob.result_rid = created, rid
+        lob.slots = {L: [Ref(i, n) for i, n in v] for L, v in json.loads(slots or "{}").items()}
+        for L in lb.LANES:
+            lob.slots.setdefault(L, [])
+        lob.message = ch.get_partial_message(mid)
+        return lob
+
+    async def load_stats(self):
+        for r in self.members:
+            if r.id not in self.stats:
+                try:
+                    self.stats[r.id] = await get_stats(r.id)
+                except Exception as e:
+                    print(f"[모집글 복원] {r.display_name} 전적 조회 실패: {e}")
+        for L in lb.LANES:                      # 전적을 못 불러온 사람은 제외
+            self.slots[L] = [r for r in self.slots[L] if self.stats.get(r.id)]
+        await self.refresh()
 
     @property
-    def members(self) -> list[discord.Member]:
+    def members(self) -> list[Ref]:
         return [m for L in lb.LANES for m in self.slots[L]]
 
     def lane_of(self, member) -> str | None:
@@ -544,9 +601,10 @@ class Lobby(discord.ui.View):
         for L in lb.LANES:
             ps = self.slots[L]
             val = "\n".join(f"{m.mention} · {short(self.stats[m.id])}{lane_mark(self.stats[m.id], L)}"
-                            for m in ps) or "─ 빈자리 ─"
+                            if m.id in self.stats else f"{m.mention} · ⏳" for m in ps) or "─ 빈자리 ─"
             e.add_field(name=f"{lane_txt(L)} ({len(ps)}/2)", value=val, inline=False)
         e.set_footer(text=f"주최: {self.host.display_name}")
+        e.timestamp = discord.utils.utcnow()
         return e
 
     async def refresh(self):
@@ -557,6 +615,7 @@ class Lobby(discord.ui.View):
             btn.style = discord.ButtonStyle.secondary if n < 2 else discord.ButtonStyle.success
         self.split.disabled = len(self.members) != 10
         self.auto.disabled = len(self.members) >= 10
+        self.save()
         if self.message:
             try:
                 await self.message.edit(embed=self.embed(), view=self)
@@ -570,7 +629,8 @@ class Lobby(discord.ui.View):
                 return L
         return None
 
-    async def add(self, member: discord.Member, lane: str | None) -> str:
+    async def add(self, user, lane: str | None) -> str:
+        member = Ref(user.id, user.display_name)
         async with self.lock:
             cur = self.lane_of(member)
             if lane is None:
@@ -605,20 +665,22 @@ class Lobby(discord.ui.View):
         await inter.response.defer(ephemeral=True, thinking=True)
         await inter.followup.send(await self.add(inter.user, lane), ephemeral=True)
 
-    @discord.ui.button(label="자동", emoji="🎲", style=discord.ButtonStyle.primary, row=1)
+    @discord.ui.button(label="자동", emoji="🎲", style=discord.ButtonStyle.primary, row=1, custom_id="lobby:auto")
     async def auto(self, inter: discord.Interaction, _):
         await self.join(inter, None)
 
-    @discord.ui.button(label="나가기", emoji="🚪", style=discord.ButtonStyle.secondary, row=1)
+    @discord.ui.button(label="나가기", emoji="🚪", style=discord.ButtonStyle.secondary, row=1, custom_id="lobby:leave")
     async def leave(self, inter: discord.Interaction, _):
-        cur = self.lane_of(inter.user)
+        me = Ref(inter.user.id, inter.user.display_name)
+        cur = self.lane_of(me)
         if not cur:
             return await inter.response.send_message("참가하지 않았어요.", ephemeral=True)
-        self.slots[cur].remove(inter.user)
+        self.slots[cur].remove(me)
         await inter.response.defer()
         await self.refresh()
 
-    @discord.ui.button(label="팀 나누기", emoji="⚖️", style=discord.ButtonStyle.success, disabled=True, row=1)
+    @discord.ui.button(label="팀 나누기", emoji="⚖️", style=discord.ButtonStyle.success, disabled=True, row=1,
+                       custom_id="lobby:split")
     async def split(self, inter: discord.Interaction, _):
         if len(self.members) != 10:
             return await inter.response.send_message("10명이 모여야 해요.", ephemeral=True)
@@ -626,6 +688,26 @@ class Lobby(discord.ui.View):
         ms = self.members
         self.result_rid = await send_result(inter, ms, [self.stats[m.id] for m in ms],
                                             [self.lane_of(m) for m in ms])
+        self.save()
+
+
+async def restore_lobbies():
+    """봇이 켜질 때 24시간 안에 만든 모집글을 다시 연결."""
+    db.execute("DELETE FROM lobbies WHERE created < ?", (time.time() - LOBBY_KEEP_SEC,))
+    db.commit()
+    rows = db.execute("SELECT * FROM lobbies").fetchall()
+    restored = []
+    for row in rows:
+        lob = Lobby.restore(row)
+        if not lob:
+            continue
+        client.add_view(lob, message_id=lob.message.id)
+        active_lobbies[lob.message.id] = lob
+        restored.append(lob)
+    if restored:
+        print(f"모집글 {len(restored)}개 복원")
+    for lob in restored:
+        await lob.load_stats()
 
 
 # ───────────────────────── 슬래시 명령어 ─────────────────────────
@@ -709,6 +791,7 @@ async def cmd_lobby(inter: discord.Interaction):
     # 명령어 응답 메시지는 15분 뒤 수정 권한이 만료됨 → 봇 토큰으로 수정하도록 일반 메시지로 바꿔 저장
     lobby.message = inter.channel.get_partial_message(sent.id) if inter.channel else sent
     active_lobbies[lobby.message.id] = lobby
+    lobby.save()
 
 
 @tree.command(name="팀나누기", description="지금 내 음성 채널 10명으로 팀 나누기 (주/부라인으로 라인 자동 배정)")
@@ -764,6 +847,9 @@ async def setup_hook():
 @client.event
 async def on_ready():
     print(f"로그인: {client.user} · 서버 {len(client.guilds)}개")
+    if not getattr(client, "_restored", False):
+        client._restored = True
+        await restore_lobbies()
 
 
 if __name__ == "__main__":
