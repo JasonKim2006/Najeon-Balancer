@@ -478,7 +478,10 @@ class Lobby(discord.ui.View):
         self.split.disabled = len(self.members) != 10
         self.auto.disabled = len(self.members) >= 10
         if self.message:
-            await self.message.edit(embed=self.embed(), view=self)
+            try:
+                await self.message.edit(embed=self.embed(), view=self)
+            except discord.HTTPException as e:
+                print(f"[모집글 수정 실패] {e}")
 
     def pick_auto(self, did: int) -> str | None:
         main, sub = db_lanes(did)
@@ -622,7 +625,9 @@ async def cmd_unregister(inter: discord.Interaction):
 async def cmd_lobby(inter: discord.Interaction):
     lobby = Lobby(inter.user)
     await inter.response.send_message(embed=lobby.embed(), view=lobby)
-    lobby.message = await inter.original_response()
+    sent = await inter.original_response()
+    # 명령어 응답 메시지는 15분 뒤 수정 권한이 만료됨 → 봇 토큰으로 수정하도록 일반 메시지로 바꿔 저장
+    lobby.message = inter.channel.get_partial_message(sent.id) if inter.channel else sent
     active_lobbies[lobby.message.id] = lobby
 
 
