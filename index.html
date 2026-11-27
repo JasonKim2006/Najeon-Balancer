@@ -129,6 +129,10 @@ body.dark .last.fresh{background:#173826}body.dark .last.warm{background:#3a2f16
 .toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%) translateY(20px);background:#2c2e3e;color:#fff;padding:10px 18px;border-radius:8px;opacity:0;transition:.25s;pointer-events:none;font-weight:600}
 .toast.on{opacity:1;transform:translateX(-50%)}
 .mt{margin-top:12px}
+.send-panel{display:flex;gap:6px;align-items:center;padding:0 14px 14px;flex-wrap:wrap}
+.send-panel select{flex:1;min-width:180px;height:34px;border:1px solid var(--line);background:var(--panel2);border-radius:6px;padding:0 8px}
+.send-panel .btn-p{width:auto;margin:0;height:34px}
+.send-panel a{color:var(--accent);font-weight:700;font-size:12px}
 /* 모집 현황 */
 .lrow{display:grid;grid-template-columns:64px 1fr 1fr;gap:8px;align-items:center;padding:7px 14px;border-bottom:1px solid var(--line)}
 .lname{font-weight:800;font-size:12.5px;color:var(--accent)}
@@ -358,7 +362,8 @@ function renderResult(){
       <div class="diff">팀 점수 차이 <b>${Math.round(Math.abs(r.sa-r.sb))}</b>점 ${Math.abs(r.sa-r.sb)<50?"· 거의 완벽한 밸런스 👍":""}</div></div>
     ${matchups(r)}
     <div class="teams">${team(r.a,"blue","블루팀",r.sa)}${team(r.b,"red","레드팀",r.sb)}</div>
-    <div class="res-foot"><button class="btn btn-g" id="copyBtn" style="flex:1">📋 디스코드용 복사</button><button class="btn btn-g" id="swapBtn" style="flex:1">⇄ 진영 바꾸기</button></div>`;
+    <div class="res-foot"><button class="btn btn-g" id="copyBtn" style="flex:1">📋 디스코드용 복사</button><button class="btn btn-g" id="swapBtn" style="flex:1">⇄ 진영 바꾸기</button>${botMode?`<button class="btn btn-p" id="sendBtn" style="flex:1;margin:0;height:30px;font-size:12px">📤 디스코드로 보내기</button>`:""}</div>
+    <div id="sendPanel" class="send-panel" style="display:none"></div>`;
 }
 
 function matchups(r){
@@ -491,7 +496,7 @@ async function loadBotResult(){
     if(!r.ok) throw new Error(d.error);
     const L0=d.results[0]&&d.results[0].lanes;
     players=d.players.map((p,i)=>({...p,lane:L0?L0[i]:p.lane,loading:false,editing:false}));
-    results=d.results; cur=d.k||0; render();
+    results=d.results; cur=d.k||0; srcChannel=d.channel_id||null; render();
     $("#resBox").style.display=""; renderResult();
     $("#resBox").insertAdjacentHTML("afterbegin",`<div class="from-bot" id="fromBot">🤖 디스코드 봇에서 나눈 팀이에요</div>`);
   }catch(e){ toast(e.message||"결과를 불러오지 못했어요"); }
@@ -531,6 +536,8 @@ $("#plist").addEventListener("keydown",e=>{if(e.key==="Enter"&&e.target.classLis
 $("#plist").addEventListener("focusout",e=>{if(e.target.classList.contains("lpin")){const p=players[+e.target.dataset.i];if(p){p.editing=false;setTimeout(render,0);}}});
 $("#resBox").addEventListener("click",e=>{
   if(e.target.dataset.k!=null){cur=+e.target.dataset.k;renderResult();}
+  else if(e.target.id==="sendBtn") openSend();
+  else if(e.target.id==="doSend") doSend();
   else if(e.target.id==="swapBtn"){const r=results[cur];[r.a,r.b,r.sa,r.sb]=[r.b,r.a,r.sb,r.sa];renderResult();}
   else if(e.target.id==="copyBtn"){
     const r=results[cur], LK={TOP:"탑",JUNGLE:"정글",MID:"미드",ADC:"원딜",SUPPORT:"서폿"}, line=i=>{const p=players[i],L=r.lanes&&r.lanes[i];return `- ${L?LK[L]+" ":""}${p.id.split("#")[0]} (${tierText(p)})`;};
@@ -542,12 +549,36 @@ $("#resBox").addEventListener("click",e=>{
 /* ───── 시작 ───── */
 try{ if(localStorage.getItem("theme")==="dark") document.body.classList.add("dark"); }catch(e){}
 fetch("https://ddragon.leagueoflegends.com/api/versions.json").then(r=>r.json()).then(v=>{ddv=v[0];render();}).catch(()=>{});
-fetch("/api/status").then(r=>r.json()).then(d=>{apiOn=!!d.api; if(d.bot){loadRegistered(); loadBotResult(); pollLobbies(); setInterval(pollLobbies,5000);}}).catch(()=>{apiOn=false;}).finally(()=>{
+fetch("/api/status").then(r=>r.json()).then(d=>{apiOn=!!d.api; if(d.bot){botMode=true; loadRegistered(); loadBotResult(); pollLobbies(); setInterval(pollLobbies,5000);}}).catch(()=>{apiOn=false;}).finally(()=>{
   $("#apiDot").classList.toggle("ok",apiOn);
   $("#apiText").textContent=apiOn?"전적 자동 조회 켜짐":"자동 조회 꺼짐 · 티어 직접 입력 모드";
 });
+/* ───── 웹 결과 → 디스코드로 보내기 ───── */
+async function openSend(){
+  const pn=$("#sendPanel"); pn.style.display=""; pn.innerHTML=`<span class="spin"></span>`;
+  try{
+    const chs=await (await fetch("/api/channels")).json();
+    if(!chs.length){ pn.innerHTML=`<span class="err">봇이 메시지를 보낼 수 있는 채널이 없어요</span>`; return; }
+    pn.innerHTML=`<select id="chSel">${chs.map(c=>`<option value="${esc(c.id)}"${c.id===srcChannel?" selected":""}>${esc(c.guild)} · #${esc(c.name)}</option>`).join("")}</select>
+      <button class="btn btn-p" id="doSend">보내기</button>`;
+  }catch(e){ pn.innerHTML=`<span class="err">채널 목록을 불러오지 못했어요</span>`; }
+}
+async function doSend(){
+  const btn=$("#doSend"); btn.disabled=true; btn.textContent="보내는 중…";
+  const keep=["id","tier","division","lp","wins","losses","queue","last_played","main_lane","sub_lane","icon","level","server"];
+  const body={channel_id:$("#chSel").value, k:cur,
+    players:players.map(p=>Object.fromEntries(keep.map(k=>[k,p[k]??null]))),
+    results:results.map(r=>({a:r.a,b:r.b,lanes:r.lanes||null}))};
+  try{
+    const r=await fetch("/api/send",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+    const d=await r.json(); if(!r.ok) throw new Error(d.error||"보내기 실패");
+    $("#sendPanel").innerHTML=`✅ #${esc(d.channel)}에 보냈어요 · <a href="${esc(d.url)}" target="_blank" rel="noopener">디스코드에서 열기</a>`;
+    toast("디스코드로 보냈어요!");
+  }catch(e){ toast(e.message); btn.disabled=false; btn.textContent="보내기"; }
+}
+
 /* ───── 디스코드 모집 현황 (5초마다 갱신) ───── */
-let lobbies=[], lobbySel=null;
+let lobbies=[], lobbySel=null, botMode=false, srcChannel=null;
 function slotHtml(p,L){
   if(!p) return `<div class="slot empty">빈자리</div>`;
   return `<div class="slot">${emb(p)}<div class="n"><b>${esc(p.discord||p.id.split("#")[0])}${prefBadge(p,L)}</b><span>${esc(p.id)} · ${tierText(p)}</span></div><span class="sc">${Math.round(score(p)-lanePen(p,L))}</span></div>`;
@@ -575,6 +606,7 @@ $("#lobbyBox").addEventListener("click",e=>{
   else if(t.id==="loadLobby"){
     const lob=lobbies.find(l=>l.id===lobbySel); if(!lob) return;
     players=LO.flatMap(L=>(lob.slots[L]||[]).map(p=>({...p,lane:L,loading:false,editing:false})));
+    srcChannel=lob.channel_id||null;
     results=[]; $("#resBox").style.display="none"; render();
     toast(players.length===10?"불러왔어요 · 팀 나누기를 누르세요":`${players.length}명 불러왔어요`);
   }

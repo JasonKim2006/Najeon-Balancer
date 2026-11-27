@@ -278,7 +278,8 @@ class ResultView(discord.ui.View):
         moved, skipped = 0, []
         for idx, ch in ((a, blue), (b, red)):
             for i in idx:
-                m = inter.guild.get_member(self.players[i]["did"])
+                did = self.players[i].get("did")
+                m = inter.guild.get_member(did) if did else None
                 if m and m.voice:
                     try:
                         await m.move_to(ch)
@@ -302,7 +303,7 @@ async def send_result(inter: discord.Interaction, members: list[discord.Member],
         results = lb.balance_auto(players, top_n=3)
     view = ResultView(players, results)
     rid = secrets.token_urlsafe(6)
-    shared_results[rid] = {"players": players, "view": view}
+    shared_results[rid] = {"players": players, "view": view, "channel_id": inter.channel_id}
     view.add_item(discord.ui.Button(label="웹에서 보기", emoji="🌐", url=f"{WEB_URL}/#r={rid}"))
     try:
         await inter.followup.send(embed=result_embed(players, results, 0), view=view)
@@ -387,6 +388,7 @@ async def h_lobbies(_):
         out.append({"id": str(mid), "host": lob.host.display_name, "created": lob.created,
                     "guild": lob.message.guild.name if lob.message and lob.message.guild else None,
                     "channel": getattr(lob.message.channel, "name", None) if lob.message else None,
+                    "channel_id": str(lob.message.channel.id) if lob.message else None,
                     "count": len(lob.members), "slots": slots, "result": lob.result_rid})
     return web.json_response(out)
 
@@ -401,13 +403,91 @@ async def h_result(req):
         "results": [{"a": r["a"], "b": r["b"], "sa": r["sa"], "sb": r["sb"],
                      "lanes": [r["lanes"].get(i) for i in range(len(r["a"]) + len(r["b"]))]}
                     for r in view.results],
-        "k": view.k})
+        "k": view.k, "channel_id": str(r.get("channel_id") or "")})
+
+
+async def h_channels(_):
+    """봇이 메시지를 보낼 수 있는 채널 목록 (웹 → 디코 보내기용)."""
+    out = []
+    for g in client.guilds:
+        for ch in g.text_channels:
+            perm = ch.permissions_for(g.me)
+            if perm.view_channel and perm.send_messages and perm.embed_links:
+                out.append({"id": str(ch.id), "name": ch.name, "guild": g.name})
+    return web.json_response(out)
+
+
+def _clean_player(q: dict) -> dict:
+    """웹에서 온 플레이어 데이터 검증 (점수는 서버에서 다시 계산)."""
+    tier = q.get("tier") if q.get("tier") in lb.TIERS else None
+    div = q.get("division") if q.get("division") in ("I", "II", "III", "IV") else None
+    if tier and lb.TIERS.index(tier) < lb.TIERS.index("MASTER") and not div:
+        tier = None
+    num = lambda k: max(0, int(q.get(k) or 0)) if str(q.get(k) or 0).lstrip("-").isdigit() else 0
+    lane = lambda k: q.get(k) if q.get(k) in lb.LANES else None
+    p = {"id": str(q.get("id") or "?#?")[:40], "tier": tier, "division": div, "lp": num("lp"),
+         "wins": num("wins"), "losses": num("losses"),
+         "queue": q.get("queue") if q.get("queue") in ("SOLO", "FLEX", "MANUAL") else None,
+         "last_played": num("last_played") or None, "main_lane": lane("main_lane"), "sub_lane": lane("sub_lane"),
+         "icon": num("icon") or None, "level": num("level") or None, "server": str(q.get("server") or "")[:6] or None}
+    p["score"] = lb.skill_score(p)
+    return p
+
+
+async def h_send(req):
+    """웹에서 나눈 결과를 디스코드 채널로 보내기."""
+    try:
+        d = await req.json()
+        ch = client.get_channel(int(d.get("channel_id") or 0))
+    except Exception:
+        return jerr("잘못된 요청이에요", 400)
+    if not isinstance(ch, discord.TextChannel):
+        return jerr("채널을 찾을 수 없어요", 404)
+    perm = ch.permissions_for(ch.guild.me)
+    if not (perm.send_messages and perm.embed_links):
+        return jerr(f"#{ch.name} 채널에 메시지를 보낼 권한이 없어요", 403)
+    raw = d.get("players") or []
+    if len(raw) != 10:
+        return jerr("10명이어야 보낼 수 있어요", 400)
+    players = []
+    for q in raw:
+        p = _clean_player(q)
+        row = db.execute("SELECT discord_id FROM users WHERE riot_id=? COLLATE NOCASE", (p["id"],)).fetchone()
+        did = row[0] if row else None
+        m = ch.guild.get_member(did) if did else None
+        p.update(did=did, mention=f"<@{did}>" if did else f"**{p['id'].split('#')[0]}**",
+                 discord=m.display_name if m else None)
+        players.append(p)
+    results = []
+    for r in (d.get("results") or [])[:3]:
+        a, bb = r.get("a") or [], r.get("b") or []
+        if sorted(list(a) + list(bb)) != list(range(10)) or len(a) != 5:
+            return jerr("팀 구성이 올바르지 않아요", 400)
+        lanes = r.get("lanes") or []
+        lanes = {i: L for i, L in enumerate(lanes) if L in lb.LANES} if isinstance(lanes, list) else {}
+        results.append(lb._result(players, a, bb, lanes, None))
+    if not results:
+        return jerr("보낼 결과가 없어요", 400)
+    view = ResultView(players, results)
+    view.k = min(max(int(d.get("k") or 0), 0), len(results) - 1)
+    rid = secrets.token_urlsafe(6)
+    shared_results[rid] = {"players": players, "view": view, "channel_id": ch.id}
+    e = result_embed(players, results, view.k)
+    e.set_author(name="🌐 웹사이트에서 보낸 결과")
+    view.add_item(discord.ui.Button(label="웹에서 보기", emoji="🌐", url=f"{WEB_URL}/#r={rid}"))
+    try:
+        msg = await ch.send(embed=e, view=view)
+    except discord.HTTPException:
+        view.remove_item(view.children[-1])
+        msg = await ch.send(embed=e, view=view)
+    return web.json_response({"ok": True, "url": msg.jump_url, "channel": ch.name})
 
 
 async def start_web():
     app = web.Application()
     app.add_routes([web.get("/", h_index), web.get("/api/status", h_status),
                     web.get("/api/player", h_player), web.get("/api/registered", h_registered), web.get("/api/lobbies", h_lobbies),
+                    web.get("/api/channels", h_channels), web.post("/api/send", h_send),
                     web.get("/api/result/{rid}", h_result)])
     runner = web.AppRunner(app)
     await runner.setup()
