@@ -7,6 +7,8 @@
   /내정보 [유저]        티어·승률·최근 게임·점수 확인
   /라인설정 주라인 부라인  내 주/부라인 설정
   /티어설정 티어         부캐/언랭 보정 (예: "D2 30", "M 150", "해제")
+  /지난시즌 티어         지난 시즌 최고 티어 (현재보다 높으면 반영)
+  /갱신 [유저]           전적 + 최근 게임 분석 다시 불러오기
   /등록해제
   /내전                 라인별 참가 버튼 (라인당 2명 선착순) → 10명 차면 [팀 나누기]
   /팀나누기             지금 내가 있는 음성 채널 인원 10명으로 바로 팀 나누기
@@ -63,9 +65,13 @@ if "platform" not in _cols:
     db.execute("ALTER TABLE users ADD COLUMN platform TEXT")
 if "discord_name" not in _cols:
     db.execute("ALTER TABLE users ADD COLUMN discord_name TEXT")
-for _c in ("main_lane", "sub_lane"):
+for _c in ("main_lane", "sub_lane", "peak"):
     if _c not in _cols:
         db.execute(f"ALTER TABLE users ADD COLUMN {_c} TEXT")
+db.execute("CREATE TABLE IF NOT EXISTS skill(puuid TEXT PRIMARY KEY, data TEXT, updated REAL)")
+db.execute("CREATE TABLE IF NOT EXISTS rank_cache(puuid TEXT PRIMARY KEY, score REAL, updated REAL)")
+SKILL_TTL = 3 * 86400          # 최근 게임 분석은 3일마다 다시
+RANK_CACHE_TTL = 7 * 86400     # 다른 플레이어 티어는 7일 캐시
 db.commit()
 
 
@@ -137,9 +143,80 @@ async def get_stats(did: int, force=False) -> dict | None:
         p = dict(p)
     if manual:                                   # 수동 티어 (승률·최근게임은 API 값 유지)
         p.update(lb.parse_manual(manual))
+    attach_skill(p, puuid, did)
     p["score"] = lb.skill_score(p)
     p["main_lane"], p["sub_lane"] = db_lanes(did)
     return p
+
+
+def peak_score(spec: str | None) -> float | None:
+    if not spec:
+        return None
+    q = lb.parse_manual(spec)
+    return lb.base_score(q["tier"], q.get("division"), q.get("lp", 0)) if q.get("tier") else None
+
+
+def attach_skill(p: dict, puuid: str, did: int | None = None):
+    """최근 게임 분석 결과와 지난 시즌 티어를 플레이어 정보에 붙이고, 오래됐으면 분석 예약."""
+    row = db.execute("SELECT data, updated FROM skill WHERE puuid=?", (puuid,)).fetchone()
+    if row:
+        p.update(json.loads(row[0]))
+        p["skill_updated"] = row[1]
+    if did is not None:
+        pr = db.execute("SELECT peak FROM users WHERE discord_id=?", (did,)).fetchone()
+        p["peak"] = pr[0] if pr else None
+        p["peak_score"] = peak_score(p["peak"])
+        if not row or time.time() - row[1] > SKILL_TTL:
+            queue_analysis(did)
+
+
+# ───────────────────────── 최근 게임 분석 (백그라운드) ─────────────────────────
+_analysis_q: asyncio.Queue | None = None
+_analysis_pending: set[int] = set()
+
+
+def queue_analysis(did: int):
+    if _analysis_q is not None and did not in _analysis_pending:
+        _analysis_pending.add(did)
+        _analysis_q.put_nowait(did)
+
+
+def analyzing(did: int) -> bool:
+    return did in _analysis_pending
+
+
+async def analysis_worker():
+    """요청 한도를 나눠 쓰도록 천천히 분석 (1명당 1~3분). 끝나면 참가 중인 모집글 점수 갱신."""
+    while True:
+        did = await _analysis_q.get()
+        try:
+            row = db_user(did)
+            if not row:
+                continue
+            puuid, rid, _, platform = row
+            cache = {pu: sc for pu, sc in db.execute(
+                "SELECT puuid, score FROM rank_cache WHERE updated > ?", (time.time() - RANK_CACHE_TTL,))}
+            before = set(cache)
+            print(f"[분석 시작] {rid}")
+            try:
+                res = await asyncio.to_thread(riot.analyze, puuid, platform or lb.PLATFORM, cache)
+            except lb.RiotBadPuuid:
+                await get_stats(did, force=True)          # PUUID 갱신 후 다음에 다시
+                continue
+            now = time.time()
+            db.executemany("INSERT OR REPLACE INTO rank_cache VALUES(?,?,?)",
+                           [(pu, cache[pu], now) for pu in set(cache) - before])
+            db.execute("INSERT OR REPLACE INTO skill VALUES(?,?,?)", (puuid, json.dumps(res), now))
+            db.commit()
+            print(f"[분석 완료] {rid}: 추정 {res['mmr']} ({res['mmr_games']}판)")
+            for lob in list(active_lobbies.values()):        # 모집글에 있으면 점수 갱신
+                if any(r.id == did for r in lob.members):
+                    lob.stats[did] = await get_stats(did)
+                    await lob.refresh()
+        except Exception as e:
+            print(f"[분석 실패] {did}: {e!r}")
+        finally:
+            _analysis_pending.discard(did)
 
 
 async def register(did: int, riot_id: str, server: str | None = None, name: str | None = None,
@@ -156,7 +233,9 @@ async def register(did: int, riot_id: str, server: str | None = None, name: str 
     db.commit()
     if main_lane:
         set_lanes(did, main_lane, sub_lane)
-    return await get_stats(did, force=True)
+    p = await get_stats(did, force=True)
+    queue_analysis(did)
+    return p
 
 
 # ───────────────────────── 표시 ─────────────────────────
@@ -184,10 +263,36 @@ def profile_embed(user: discord.abc.User, p: dict) -> discord.Embed:
     e.add_field(name="솔로랭크", value=short(p) + (" ✏️수동" if p.get("queue") == "MANUAL" else ""))
     e.add_field(name="승률", value=f"{w / g * 100:.0f}% ({w}승 {l}패)" if g else "기록 없음")
     d = lb.days_since(p.get("last_played"))
-    pen = lb.inactivity_penalty(p.get("last_played"))
+    pen = lb.score_parts(p)["penalty"] if not p.get("mmr_games") else 0
     e.add_field(name="마지막 솔랭", value=(f"{d:.0f}일 전" if d is not None else "-") +
                 (f" (−{pen:.0f})" if pen else ""))
+    sp = lb.score_parts(p)
     e.add_field(name="내전 점수", value=f"**{p['score']:.0f}**")
+    if p.get("mmr_games"):
+        ng, nw = p.get("normal_games", 0), p.get("normal_wins", 0)
+        rg = p.get("ranked_games", 0)
+        la = lb.days_since(p.get("last_any"))
+        val = (f"추정 실력 **{p['mmr']}** · 최근 {p['mmr_games']}판 {p.get('mmr_wins', 0)}승\n"
+               f"랭크 {rg}판 · 일반 {ng}판" + (f" ({nw}승 {ng - nw}패)" if ng else "") +
+               (f" · 마지막 게임 {la:.0f}일 전" if la is not None else ""))
+        if p["mmr_games"] < lb.MMR_MIN_GAMES:
+            val += f"\n_분석된 게임이 {lb.MMR_MIN_GAMES}판 미만이라 아직 반영 안 됨_"
+    else:
+        val = "⏳ 분석 중… (1~3분)" if analyzing(user.id) else "아직 분석 전 · `/갱신`"
+    e.add_field(name="📈 최근 게임 분석 (일반 포함)", value=val, inline=False)
+    parts = []
+    if sp["rank"] is not None:
+        parts.append(f"랭크 {sp['rank']:.0f}" + (" (지난시즌 반영)" if p.get("peak_score") else ""))
+    if sp["mmr"] is not None:
+        parts.append(f"추정 실력 {sp['mmr']:.0f}")
+    if sp["penalty"]:
+        parts.append(f"휴식 −{sp['penalty']:.0f}")
+    if parts:
+        how = (f"랭크 {100 - lb.MMR_WEIGHT * 100:.0f}% + 추정 {lb.MMR_WEIGHT * 100:.0f}%"
+               if sp["rank"] is not None and sp["mmr"] is not None else "")
+        e.add_field(name="점수 구성", value=" · ".join(parts) + (f"\n_{how}_" if how else ""), inline=False)
+    if p.get("peak"):
+        e.add_field(name="지난 시즌", value=p["peak"])
     e.add_field(name="주라인 / 부라인", value=f"{lane_txt(p.get('main_lane'))} / {lane_txt(p.get('sub_lane'))}"
                 + ("" if p.get("main_lane") else "\n`/라인설정`으로 정해주세요"))
     return e
@@ -210,7 +315,7 @@ def result_embed(players: list[dict], results, k: int) -> discord.Embed:
                  f"└ {short(players[i])} `{players[i]['score']:.0f}`{recent(players[i])}"
                  for i in sorted(idx, key=order)]
         e.add_field(name=f"{name} · 평균 {s / 5:.0f}", value="\n".join(lines), inline=True)
-    e.set_footer(text=f"점수 = 티어 LP환산 + 승률 보정 − 휴식 감점 − 라인 감점(부 {lb.SUB_LANE_PENALTY}, 오프 {lb.OFF_LANE_PENALTY})")
+    e.set_footer(text=f"점수 = 현재 랭크 + 최근 게임 추정 실력(일반 포함) − 휴식 − 라인 감점(부 {lb.SUB_LANE_PENALTY}, 오프 {lb.OFF_LANE_PENALTY})")
     return e
 
 
@@ -355,6 +460,9 @@ async def h_player(req):
             return jerr(f"조회 실패: {e}", 502)
         hit = _web_cache[rid.lower()] = (time.time(), p)
     p = dict(hit[1])
+    urow = db.execute("SELECT discord_id, puuid FROM users WHERE riot_id=? COLLATE NOCASE", (p["id"],)).fetchone()
+    if urow:
+        attach_skill(p, urow[1], urow[0])
     row = db.execute("SELECT manual, main_lane, sub_lane FROM users WHERE riot_id=? COLLATE NOCASE",
                      (p["id"],)).fetchone()
     if row:
@@ -432,7 +540,9 @@ def _clean_player(q: dict) -> dict:
          "wins": num("wins"), "losses": num("losses"),
          "queue": q.get("queue") if q.get("queue") in ("SOLO", "FLEX", "MANUAL") else None,
          "last_played": num("last_played") or None, "main_lane": lane("main_lane"), "sub_lane": lane("sub_lane"),
-         "icon": num("icon") or None, "level": num("level") or None, "server": str(q.get("server") or "")[:6] or None}
+         "icon": num("icon") or None, "level": num("level") or None, "server": str(q.get("server") or "")[:6] or None,
+         "mmr": num("mmr") or None, "mmr_games": num("mmr_games"), "last_any": num("last_any") or None,
+         "peak_score": num("peak_score") or None}
     p["score"] = lb.skill_score(p)
     return p
 
@@ -761,6 +871,34 @@ async def cmd_lanes(inter: discord.Interaction, 주라인: app_commands.Choice[s
     await inter.response.send_message(f"✅ 주라인 {lane_txt(main)} / 부라인 {lane_txt(sub)}", ephemeral=True)
 
 
+@tree.command(name="갱신", description="내 전적과 최근 게임 분석을 지금 다시 불러오기")
+async def cmd_refresh(inter: discord.Interaction, 유저: Optional[discord.Member] = None):
+    user = 유저 or inter.user
+    if not db_user(user.id):
+        return await inter.response.send_message(f"{user.display_name}님은 아직 `/등록` 안 했어요.", ephemeral=True)
+    await inter.response.defer(thinking=True)
+    p = await get_stats(user.id, force=True)
+    queue_analysis(user.id)
+    await inter.followup.send("🔄 전적을 새로 불러왔어요. 최근 게임 분석은 백그라운드에서 1~3분 걸려요.",
+                              embed=profile_embed(user, p))
+
+
+@tree.command(name="지난시즌", description="지난 시즌 최고 티어 입력 (예: D2, M 200, 해제) — 현재보다 높으면 점수에 반영")
+async def cmd_peak(inter: discord.Interaction, 티어: str):
+    if not db_user(inter.user.id):
+        return await inter.response.send_message("먼저 `/등록` 해주세요.", ephemeral=True)
+    val = None if 티어.strip() in ("해제", "없음", "off") else 티어.strip()
+    if val:
+        try:
+            if not lb.parse_manual(val).get("tier"):
+                raise ValueError
+        except (ValueError, IndexError):
+            return await inter.response.send_message("형식 예: `D2`, `E1 50`, `M 200`", ephemeral=True)
+    db.execute("UPDATE users SET peak=? WHERE discord_id=?", (val, inter.user.id))
+    db.commit()
+    await inter.response.send_message(f"🏆 지난 시즌 티어 {'설정: ' + val if val else '해제'}", ephemeral=True)
+
+
 @tree.command(name="티어설정", description="부캐/언랭일 때 실제 실력으로 보정 (예: D2 30, M 150, 해제)")
 async def cmd_manual(inter: discord.Interaction, 티어: str):
     if not db_user(inter.user.id):
@@ -830,6 +968,9 @@ async def on_app_error(inter: discord.Interaction, error: app_commands.AppComman
 
 @client.event
 async def setup_hook():
+    global _analysis_q
+    _analysis_q = asyncio.Queue()
+    asyncio.create_task(analysis_worker())
     await start_web()
     ids = [x.strip() for x in (GUILD_ID or "").split(",") if x.strip()]
     if ids:                    # GUILD_ID=111,222,333 처럼 여러 서버 가능 (즉시 반영)

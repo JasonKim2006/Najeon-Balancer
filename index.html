@@ -86,6 +86,7 @@ textarea:focus{border-color:var(--accent)}
 .score{font-weight:800;text-align:right;font-variant-numeric:tabular-nums}
 .lsel{width:100%;border:1px solid var(--line);background:var(--panel2);border-radius:5px;font-size:12px;padding:4px 2px;font-weight:700}
 .lsel.set{color:var(--accent);border-color:var(--accent)}
+.score small.mmr{display:block;font-size:10.5px;font-weight:700;color:var(--accent)}
 .x{color:var(--sub);font-size:16px;width:24px;height:24px;border-radius:4px}
 .x:hover{background:var(--panel2);color:var(--red)}
 .edit{color:var(--accent);font-size:11px;font-weight:700;margin-left:4px}
@@ -212,7 +213,7 @@ footer{max-width:1080px;margin:10px auto 30px;padding:0 16px;color:var(--sub);fo
     <div class="box mt">
       <div class="box-h">점수 계산 방식</div>
       <div class="box-b hint" style="margin:0">
-        티어를 LP로 환산 (디비전 1칸 = 100, 마스터 0LP = 2800) 한 뒤 승률로 보정해요.
+        티어를 LP로 환산 (디비전 1칸 = 100, 마스터 0LP = 2800) 한 뒤 승률로 보정해요.<br><br><b>📈 추정 실력</b>: 디코에 등록된 사람은 최근 게임(솔랭·자랭·일반, 지난 시즌 포함)에서 같이 매칭된 사람들의 티어 평균으로 실력을 추정해요. 분석되면 점수 = 현재 랭크 40% + 추정 실력 60%.
         판수가 적으면 승률을 50% 쪽으로 당겨서 계산해요. 자랭만 있으면 −100.<br><br>마지막 솔랭이 2주보다 오래됐으면 하루에 1점씩, 최대 150점까지 깎아요 (오래 쉬면 손이 굳으니까요).<br><br>
         126가지 조합을 모두 비교해서 팀 점수 차이가 가장 작은 3개를 추천해요.
       </div>
@@ -267,15 +268,27 @@ function prefBadge(p,L){
   return pen===0?`<span class="pref main">주</span>`:pen===SUB_PEN?`<span class="pref sub">부 −${SUB_PEN}</span>`:`<span class="pref off">오프 −${OFF_PEN}</span>`;
 }
 
-function score(p){
-  if(!p.tier) return UNRANKED;
+/* 최근 게임 분석 (lol_balancer.py와 동일): 현재 랭크 40% + 추정 실력 60% */
+const MMR_MIN=4, MMR_W=0.6, PEAK_W=0.3;
+function rankPart(p){
+  if(!p.tier) return null;
   let s = isApex(p.tier) ? 2800+(p.lp||0) : TIERS.indexOf(p.tier)*400 + DIV[p.division]*100 + (p.lp||0);
   const w=p.wins||0, l=p.losses||0;
   s += ((w+PRIOR*0.5)/(w+l+PRIOR)-0.5)*WR_W;
   if(p.queue==="FLEX") s-=FLEX_PEN;
-  s-=inactPen(p.last_played);
-  return Math.round(s);
+  return s;
 }
+function scoreParts(p){
+  let r=rankPart(p);
+  if(p.peak_score) r = r==null ? p.peak_score-100 : Math.max(r,(1-PEAK_W)*r+PEAK_W*p.peak_score);
+  const m=(p.mmr_games||0)>=MMR_MIN && p.mmr!=null ? p.mmr : null;
+  let s, pen=0;
+  if(r==null && m==null) s=UNRANKED;
+  else if(m==null){ pen=inactPen(p.last_played); s=r-pen; }
+  else { pen=inactPen(p.last_any)*0.5; s=(r==null?m:(1-MMR_W)*r+MMR_W*m)-pen; }
+  return {score:Math.round(s), rank:r, mmr:m, pen};
+}
+function score(p){ return scoreParts(p).score; }
 function tierText(p){
   if(!p.tier) return "Unranked";
   return isApex(p.tier) ? `${KO[p.tier]}` : `${KO[p.tier]} ${4-DIV[p.division]}`;
@@ -343,7 +356,7 @@ function render(){
       wrCell = g ? `<div class="wr"><div class="bar"><i class="w" style="width:${w/g*100}%">${w}W</i><i class="l">${l}L</i></div><span><em style="color:${w/g>=.6?'var(--red)':'var(--text)'}">${Math.round(w/g*100)}%</em> · ${g}게임</span></div>` : `<span class="hint" style="margin:0">기록 없음</span>`;
       sc=score(p);
     }
-    h+=`<li class="prow"><span class="num">${i+1}</span>${avatar(p)}<div class="name"><b>${esc(name)}</b><span>#${esc(tag||"")}${p.main_lane?` · 주 ${LK[p.main_lane]}${p.sub_lane?" 부 "+LK[p.sub_lane]:""}`:""}</span>${lastBadge(p)}</div><select class="lsel${p.lane?" set":""}" data-i="${i}" title="라인"><option value="">자동</option>${LO.map(L=>`<option value="${L}"${p.lane===L?" selected":""}>${LK[L]}</option>`).join("")}</select>${tierCell}<div>${wrCell}</div><span class="score">${sc}</span><button class="x" data-del="${i}" title="삭제">×</button></li>`;
+    h+=`<li class="prow"><span class="num">${i+1}</span>${avatar(p)}<div class="name"><b>${esc(name)}</b><span>#${esc(tag||"")}${p.main_lane?` · 주 ${LK[p.main_lane]}${p.sub_lane?" 부 "+LK[p.sub_lane]:""}`:""}</span>${lastBadge(p)}</div><select class="lsel${p.lane?" set":""}" data-i="${i}" title="라인"><option value="">자동</option>${LO.map(L=>`<option value="${L}"${p.lane===L?" selected":""}>${LK[L]}</option>`).join("")}</select>${tierCell}<div>${wrCell}</div><span class="score">${sc}${p.mmr&&(p.mmr_games||0)>=MMR_MIN?`<small class="mmr" title="최근 ${p.mmr_games}판 (일반 ${p.normal_games||0}판) 기준 추정 실력">📈${p.mmr}</small>`:""}</span><button class="x" data-del="${i}" title="삭제">×</button></li>`;
   });
   $("#plist").innerHTML=h;
 }

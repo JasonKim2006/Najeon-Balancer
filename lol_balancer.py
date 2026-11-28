@@ -95,18 +95,52 @@ def base_score(tier: str, division: str | None, lp: int) -> int:
     return t * 400 + DIVS[division] * 100 + lp
 
 
-def skill_score(p: dict) -> float:
-    """티어 점수 + 승률 보정 (판수가 적으면 승률 영향 축소)."""
+# ── 최근 게임 분석 (추정 실력)
+#   최근 게임(솔랭·자랭·일반)에서 같이 매칭된 사람들의 티어 평균 = 그 사람의 실제 실력대
+#   (롤 매칭은 비슷한 실력끼리 붙이므로 일반게임만 하거나 오래 쉰 사람도 실력이 드러남)
+SKILL_QUEUES = {420: "솔랭", 440: "자랭", 400: "일반", 480: "스위프트", 490: "빠른대전", 430: "블라인드"}
+NORMAL_QUEUES = {400, 480, 490, 430}
+MMR_MAX_GAMES = 10         # 분석할 최근 게임 수
+MMR_SAMPLE = 4             # 게임마다 티어를 확인할 다른 플레이어 수
+MMR_WIN_BONUS = 60         # 이긴 게임 +60, 진 게임 −60
+MMR_MIN_GAMES = 4          # 이 판수 이상 분석돼야 반영
+MMR_WEIGHT = 0.6           # 최종 점수에서 추정 실력 비중 (나머지는 현재 랭크)
+PEAK_WEIGHT = 0.3          # 지난 시즌 티어가 현재보다 높을 때 섞는 비중
+
+
+def rank_part(p: dict) -> float | None:
+    """현재 랭크 점수 (티어 LP환산 + 승률 보정 − 자랭만). 언랭이면 None."""
     if p.get("tier") is None:
-        return UNRANKED_SCORE
+        return None
     s = base_score(p["tier"], p.get("division"), p.get("lp", 0))
-    w, l = p.get("wins", 0), p.get("losses", 0)
+    w, l = p.get("wins", 0) or 0, p.get("losses", 0) or 0
     adj_wr = (w + WINRATE_PRIOR_GAMES * 0.5) / (w + l + WINRATE_PRIOR_GAMES)
     s += (adj_wr - 0.5) * WINRATE_WEIGHT
     if p.get("queue") == "FLEX":
         s -= FLEX_PENALTY
-    s -= inactivity_penalty(p.get("last_played"))
-    return round(s, 1)
+    return s
+
+
+def score_parts(p: dict) -> dict:
+    """최종 점수와 구성 요소."""
+    r = rank_part(p)
+    peak = p.get("peak_score")
+    if peak:                                   # 지난 시즌이 더 높았으면 끌어올림 (낮추지는 않음)
+        r = peak - 100 if r is None else max(r, (1 - PEAK_WEIGHT) * r + PEAK_WEIGHT * peak)
+    m = p.get("mmr") if (p.get("mmr_games") or 0) >= MMR_MIN_GAMES else None
+    if r is None and m is None:
+        s, pen = UNRANKED_SCORE, 0
+    elif m is None:                            # 분석 전: 예전 방식 (솔랭 휴식 감점)
+        pen = inactivity_penalty(p.get("last_played"))
+        s = r - pen
+    else:                                      # 분석 후: 어떤 게임이든 마지막 게임 기준, 감점 절반
+        pen = inactivity_penalty(p.get("last_any")) * 0.5
+        s = (m if r is None else (1 - MMR_WEIGHT) * r + MMR_WEIGHT * m) - pen
+    return {"score": round(s, 1), "rank": r, "mmr": m, "penalty": pen}
+
+
+def skill_score(p: dict) -> float:
+    return score_parts(p)["score"]
 
 
 def tier_label(p: dict) -> str:
@@ -254,6 +288,68 @@ class Riot:
         if acc is None:
             raise ValueError(f"'{riot_id}' 계정을 찾을 수 없어요 (닉/태그 확인)")
         return acc
+
+    def rank_score(self, puuid: str, platform: str) -> float | None:
+        entries = self.get(f"https://{platform}.api.riotgames.com/lol/league/v4/entries/by-puuid/{puuid}") or []
+        by_q = {e["queueType"]: e for e in entries}
+        e = by_q.get("RANKED_SOLO_5x5") or by_q.get("RANKED_FLEX_SR")
+        if not e:
+            return None
+        sc = base_score(e["tier"], e.get("rank"), e.get("leaguePoints", 0))
+        return sc - (FLEX_PENALTY if e is by_q.get("RANKED_FLEX_SR") and "RANKED_SOLO_5x5" not in by_q else 0)
+
+    def analyze(self, puuid: str, platform: str | None = None, rank_cache: dict | None = None,
+                pace: float = 1.5, log=print) -> dict:
+        """최근 게임 분석 → 추정 실력. rank_cache: {puuid: 점수 또는 None} (다른 플레이어 티어 캐시)."""
+        plat = platform or PLATFORM
+        mregion = PLATFORM_REGION.get(plat, "asia")
+        cache = rank_cache if rank_cache is not None else {}
+        ids = []
+        for q in SKILL_QUEUES:
+            ids += self.get(f"https://{mregion}.api.riotgames.com/lol/match/v5/matches/by-puuid/"
+                            f"{puuid}/ids?queue={q}&count={MMR_MAX_GAMES}") or []
+            time.sleep(pace)
+        num = lambda mid: int(mid.rsplit("_", 1)[-1]) if mid.rsplit("_", 1)[-1].isdigit() else 0
+        ids = sorted(set(ids), key=num, reverse=True)[:MMR_MAX_GAMES]     # 최신순
+        games = []
+        for mid in ids:
+            m = self.get(f"https://{mregion}.api.riotgames.com/lol/match/v5/matches/{mid}")
+            time.sleep(pace)
+            if not m:
+                continue
+            info = m["info"]
+            parts = info.get("participants", [])
+            me = next((x for x in parts if x.get("puuid") == puuid), None)
+            if not me:
+                continue
+            others = sorted((x for x in parts if x.get("puuid") != puuid),
+                            key=lambda x: x.get("teamId") == me.get("teamId"))   # 상대팀 먼저
+            scores, looked = [], 0
+            for o in others:
+                if len(scores) >= MMR_SAMPLE or looked >= MMR_SAMPLE + 3:
+                    break
+                op = o.get("puuid")
+                if not op or op == "BOT":
+                    continue
+                if op not in cache:
+                    cache[op] = self.rank_score(op, plat)
+                    looked += 1
+                    time.sleep(pace)
+                if cache[op] is not None:
+                    scores.append(cache[op])
+            if len(scores) < 2:
+                continue
+            end = info.get("gameEndTimestamp") or (info.get("gameStartTimestamp", 0) + info.get("gameDuration", 0) * 1000)
+            games.append({"q": info.get("queueId"), "win": bool(me.get("win")), "end": end,
+                          "est": sum(scores) / len(scores) + (MMR_WIN_BONUS if me.get("win") else -MMR_WIN_BONUS)})
+        out = {"mmr": None, "mmr_games": len(games), "mmr_wins": sum(g["win"] for g in games),
+               "normal_games": sum(g["q"] in NORMAL_QUEUES for g in games),
+               "normal_wins": sum(g["win"] for g in games if g["q"] in NORMAL_QUEUES),
+               "ranked_games": sum(g["q"] in (420, 440) for g in games),
+               "last_any": max((g["end"] for g in games), default=None)}
+        if games:
+            out["mmr"] = round(sum(g["est"] for g in games) / len(games))
+        return out
 
     def fetch_player(self, riot_id: str) -> dict:
         return self.fetch_by_puuid(self.get_account(riot_id)["puuid"])
