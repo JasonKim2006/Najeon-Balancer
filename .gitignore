@@ -1,6 +1,16 @@
+# 비밀 정보 (절대 올리지 않기)
 .env
+
+# 가상환경 / 캐시
 .venv/
 __pycache__/
 *.pyc
+
+# 봇 데이터베이스 (친구들 디스코드 ID·라이엇 ID)
 *.db
+
+# macOS
 .DS_Store
+
+# 챔피언 목록 캐시 (자동 생성)
+champions_cache.json

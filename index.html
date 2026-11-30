@@ -125,6 +125,21 @@ body.dark .last.fresh{background:#173826}body.dark .last.warm{background:#3a2f16
 .tm .n b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:12.5px}
 .tm .n span{font-size:11px;color:var(--sub)}
 .tm .lane{width:34px;flex-shrink:0;font-size:11px;font-weight:800;color:var(--accent);text-align:center;background:var(--accent-soft);border-radius:4px;padding:3px 0}
+.tm .cl{display:flex;align-items:center;gap:5px;margin-top:5px}
+.tm .champ{width:120px;flex-shrink:0;border:1px solid var(--line);background:var(--panel2);border-radius:5px;padding:4px 6px;font-size:12px}
+.tm .champ:focus{outline:none;border-color:var(--accent)}
+.tm .cimg{width:22px;height:22px;border-radius:5px;flex-shrink:0;object-fit:cover}
+.tm .mst{font-size:10.5px;font-weight:800;padding:1px 5px;border-radius:8px;flex-shrink:0}
+.mst.up{background:#e3f7ec;color:#1f9d55}.mst.dn{background:var(--red-soft);color:var(--red)}.mst.eq{background:var(--panel2);color:var(--sub)}
+.pred-wrap{padding:0 14px 14px}
+.pred-wrap .btn-p{margin:0}
+.pred{margin-top:12px;border:1px solid var(--line);border-radius:8px;padding:14px;background:var(--panel2)}
+.pred .big{display:flex;justify-content:space-between;align-items:baseline;font-weight:900}
+.pred .big .b{color:var(--blue);font-size:26px}.pred .big .r{color:var(--red);font-size:26px}
+.pred .big span.t{font-size:12px;color:var(--sub);font-weight:700}
+.pred .g{display:flex;height:12px;border-radius:6px;overflow:hidden;margin:8px 0}
+.pred .g .b{background:var(--blue)}.pred .g .r{background:var(--red);flex:1}
+.pred p{font-size:11.5px;color:var(--sub);line-height:1.5}
 .tm .sc{font-weight:700;font-size:12px;color:var(--sub);font-variant-numeric:tabular-nums}
 .res-foot{display:flex;gap:6px;padding:0 14px 14px}
 .toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%) translateY(20px);background:#2c2e3e;color:#fff;padding:10px 18px;border-radius:8px;opacity:0;transition:.25s;pointer-events:none;font-weight:600}
@@ -368,7 +383,7 @@ function renderResult(){
   const ln=i=>r.lanes&&r.lanes[i];
   const sortIdx=idx=>[...idx].sort((x,y)=>ln(x)&&ln(y)?LO.indexOf(ln(x))-LO.indexOf(ln(y)):score(players[y])-score(players[x]));
   const team=(idx,cls,label,s)=>`<div class="team ${cls}"><div class="th">${label}<small>평균 ${Math.round(s/5)} · 합 ${Math.round(s)}</small></div>${
-    sortIdx(idx).map(i=>[i,players[i]]).map(([i,p])=>`<div class="tm">${ln(i)?`<span class="lane">${LK[ln(i)]}</span>`:""}${avatar(p)}${emb(p)}<div class="n"><b>${esc(p.id.split("#")[0])}</b><span>${tierText(p)}${p.tier?" "+(p.lp||0)+"LP":""}</span>${lastBadge(p)}</div><span class="sc">${score(p)-lanePen(p,ln(i))}</span></div>`).join("")}</div>`;
+    sortIdx(idx).map(i=>[i,players[i]]).map(([i,p])=>`<div class="tm">${ln(i)?`<span class="lane">${LK[ln(i)]}</span>`:""}${avatar(p)}${emb(p)}<div class="n"><b>${esc(p.id.split("#")[0])}</b><span>${tierText(p)}${p.tier?" "+(p.lp||0)+"LP":""}</span>${lastBadge(p)}${botMode?`<div class="cl">${champCell(i)}</div>`:""}</div><span class="sc">${score(p)-lanePen(p,ln(i))}</span></div>`).join("")}</div>`;
   $("#result").innerHTML=`
     <div class="gauge"><div class="lbl"><span class="b">블루팀 ${bp.toFixed(1)}%</span><span class="r">${(100-bp).toFixed(1)}% 레드팀</span></div>
       <div class="g"><div class="b" style="width:${bp}%"></div><div class="r"></div></div>
@@ -376,7 +391,8 @@ function renderResult(){
     ${matchups(r)}
     <div class="teams">${team(r.a,"blue","블루팀",r.sa)}${team(r.b,"red","레드팀",r.sb)}</div>
     <div class="res-foot"><button class="btn btn-g" id="copyBtn" style="flex:1">📋 디스코드용 복사</button><button class="btn btn-g" id="swapBtn" style="flex:1">⇄ 진영 바꾸기</button>${botMode?`<button class="btn btn-p" id="sendBtn" style="flex:1;margin:0;height:30px;font-size:12px">📤 디스코드로 보내기</button>`:""}</div>
-    <div id="sendPanel" class="send-panel" style="display:none"></div>`;
+    <div id="sendPanel" class="send-panel" style="display:none"></div>
+    ${botMode?`<div class="pred-wrap"><button class="btn btn-p" id="predBtn">🎯 챔피언 숙련도로 승부 예측</button><div id="predBox">${predHtml()}</div></div>`:""}`;
 }
 
 function matchups(r){
@@ -446,6 +462,7 @@ function balanceAuto(){
 
 /* ───── 팀 나누기: 126가지 전수 탐색 ───── */
 function balance(){
+  champInput={}; pred=null;
   for(const L of LO) if(players.filter(p=>p.lane===L).length>2){ toast(`${LK[L]}에 3명 이상 골랐어요`); return; }
   results = lanesReady() ? balanceLanes() : balanceAuto();
   if(!results.length){ toast("라인 조건을 만족하는 조합이 없어요"); return; }
@@ -550,6 +567,7 @@ $("#plist").addEventListener("focusout",e=>{if(e.target.classList.contains("lpin
 $("#resBox").addEventListener("click",e=>{
   if(e.target.dataset.k!=null){cur=+e.target.dataset.k;renderResult();}
   else if(e.target.id==="sendBtn") openSend();
+  else if(e.target.id==="predBtn") doPredict();
   else if(e.target.id==="doSend") doSend();
   else if(e.target.id==="swapBtn"){const r=results[cur];[r.a,r.b,r.sa,r.sb]=[r.b,r.a,r.sb,r.sa];renderResult();}
   else if(e.target.id==="copyBtn"){
@@ -562,10 +580,49 @@ $("#resBox").addEventListener("click",e=>{
 /* ───── 시작 ───── */
 try{ if(localStorage.getItem("theme")==="dark") document.body.classList.add("dark"); }catch(e){}
 fetch("https://ddragon.leagueoflegends.com/api/versions.json").then(r=>r.json()).then(v=>{ddv=v[0];render();}).catch(()=>{});
-fetch("/api/status").then(r=>r.json()).then(d=>{apiOn=!!d.api; if(d.bot){botMode=true; loadRegistered(); loadBotResult(); pollLobbies(); setInterval(pollLobbies,5000);}}).catch(()=>{apiOn=false;}).finally(()=>{
+fetch("/api/status").then(r=>r.json()).then(d=>{apiOn=!!d.api; if(d.bot){botMode=true; loadChampions(); loadRegistered(); loadBotResult(); pollLobbies(); setInterval(pollLobbies,5000);}}).catch(()=>{apiOn=false;}).finally(()=>{
   $("#apiDot").classList.toggle("ok",apiOn);
   $("#apiText").textContent=apiOn?"전적 자동 조회 켜짐":"자동 조회 꺼짐 · 티어 직접 입력 모드";
 });
+/* ───── 챔피언 입력 → 승부 예측 ───── */
+let champInput={}, pred=null, champList=[], champVer=null;
+function champCell(i){
+  const m=pred&&pred.rows[i], c=m&&m.champ;
+  const img=c&&champVer?`<img class="cimg" src="https://ddragon.leagueoflegends.com/cdn/${champVer}/img/champion/${encodeURIComponent(c.key)}.png" alt="" onerror="this.remove()">`:"";
+  const tag=m?`<span class="mst ${m.adj>5?"up":m.adj<-5?"dn":"eq"}" title="숙련도 ${m.level}레벨 · ${m.points.toLocaleString()}점">${m.adj>0?"+":""}${Math.round(m.adj)}</span>`:"";
+  return `${img}<input class="champ" list="champList" data-ci="${i}" placeholder="챔피언" value="${esc(champInput[i]||"")}">${tag}`;
+}
+function predHtml(){
+  if(!pred||pred.k!==cur||pred.blue==null) return "";
+  const b=pred.blue*100, n=Object.keys(pred.rows).length;
+  return `<div class="pred"><div class="big"><span class="b">${b.toFixed(0)}%</span><span class="t">🎯 예상 승률 · 챔피언 ${n}/10 입력</span><span class="r">${(100-b).toFixed(0)}%</span></div>
+    <div class="g"><div class="b" style="width:${b}%"></div><div class="r"></div></div>
+    <p>실력 점수 + 라인 감점 + 챔피언 숙련도 보정(거의 안 해본 챔피언 약 −70 ~ 장인 최대 +80)으로 계산한 추정이에요. 팀 평균 100점 차이 ≈ 57%.</p></div>`;
+}
+async function loadChampions(){
+  try{ const d=await (await fetch("/api/champions")).json(); champList=d.list||[]; champVer=d.version;
+    let dl=document.getElementById("champList"); if(!dl){dl=document.createElement("datalist");dl.id="champList";document.body.appendChild(dl);}
+    dl.innerHTML=champList.map(c=>`<option value="${esc(c.ko)}">${esc(c.en)}</option>`).join("");
+  }catch(e){}
+}
+async function doPredict(){
+  const r=results[cur], btn=$("#predBtn"); if(!r) return;
+  if(!Object.values(champInput).some(v=>v&&v.trim())){ toast("챔피언을 하나 이상 입력해주세요"); return; }
+  btn.disabled=true; btn.textContent="숙련도 불러오는 중…";
+  const keep=["id","tier","division","lp","wins","losses","queue","last_played","main_lane","sub_lane","server","mmr","mmr_games","last_any","peak_score"];
+  try{
+    const res=await fetch("/api/predict",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
+      players:players.map(p=>Object.fromEntries(keep.map(k=>[k,p[k]??null]))),
+      result:{a:r.a,b:r.b,lanes:r.lanes||null}, champs:champInput})});
+    const d=await res.json(); if(!res.ok) throw new Error(d.error||"예측 실패");
+    pred={...d,k:cur}; if(d.version) champVer=d.version;
+    if(d.unknown&&d.unknown.length) toast("못 찾은 챔피언: "+d.unknown.join(", "));
+    renderResult();
+  }catch(e){ toast(e.message); }
+  finally{ const b2=$("#predBtn"); if(b2){b2.disabled=false; b2.textContent="🎯 챔피언 숙련도로 승부 예측";} }
+}
+$("#resBox").addEventListener("input",e=>{ if(e.target.classList.contains("champ")) champInput[e.target.dataset.ci]=e.target.value; });
+
 /* ───── 웹 결과 → 디스코드로 보내기 ───── */
 async function openSend(){
   const pn=$("#sendPanel"); pn.style.display=""; pn.innerHTML=`<span class="spin"></span>`;

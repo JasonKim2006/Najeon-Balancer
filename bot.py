@@ -303,7 +303,25 @@ def lane_mark(p: dict, lane: str | None) -> str:
     return "" if not pen else (" `부라인`" if pen == lb.SUB_LANE_PENALTY else " `오프라인`")
 
 
-def result_embed(players: list[dict], results, k: int) -> discord.Embed:
+def champ_line(c: dict | None, m: dict | None) -> str:
+    if not c:
+        return ""
+    if not m:
+        return f" · **{c['ko']}**"
+    pts = m["points"]
+    p = f"{pts / 10000:.1f}만" if pts >= 10000 else f"{pts:,}"
+    return f" · **{c['ko']}** `숙련 {m['level']} · {p} · {m['adj']:+.0f}`"
+
+
+def predict_pct(players, r, mast: dict) -> float:
+    eff = lambda i: (players[i]["score"] - lb.lane_penalty(players[i], r["lanes"].get(i))
+                     + (mast[i]["adj"] if i in mast else 0))
+    return lb.win_probability([eff(i) for i in r["a"]], [eff(i) for i in r["b"]])
+
+
+def result_embed(players: list[dict], results, k: int, champs: dict | None = None,
+                 mast: dict | None = None) -> discord.Embed:
+    champs, mast = champs or {}, mast or {}
     r = results[k]
     a, b, sa, sb, lanes = r["a"], r["b"], r["sa"], r["sb"], r["lanes"]
     e = discord.Embed(title=f"⚖️ 내전 팀 추천 #{k + 1} / {len(results)}", color=ACCENT,
@@ -313,8 +331,15 @@ def result_embed(players: list[dict], results, k: int) -> discord.Embed:
     for name, idx, s in (("🔵 블루팀", a, sa), ("🔴 레드팀", b, sb)):
         lines = [f"{lane_txt(lanes.get(i))} {players[i]['mention']}{lane_mark(players[i], lanes.get(i))}\n"
                  f"└ {short(players[i])} `{players[i]['score']:.0f}`{recent(players[i])}"
+                 f"{champ_line(champs.get(i), mast.get(i))}"
                  for i in sorted(idx, key=order)]
         e.add_field(name=f"{name} · 평균 {s / 5:.0f}", value="\n".join(lines), inline=True)
+    if mast:
+        pb = predict_pct(players, r, mast)
+        n = round(pb * 10)
+        e.add_field(name=f"🎯 승부 예측 · 챔피언 {len(mast)}/10 입력",
+                    value=f"🔵 **{pb * 100:.0f}%** {'🟦' * n}{'🟥' * (10 - n)} **{(1 - pb) * 100:.0f}%** 🔴\n"
+                          f"_실력 + 라인 + 챔피언 숙련도 기준 추정이에요_", inline=False)
     e.set_footer(text=f"점수 = 현재 랭크 + 최근 게임 추정 실력(일반 포함) − 휴식 − 라인 감점(부 {lb.SUB_LANE_PENALTY}, 오프 {lb.OFF_LANE_PENALTY})")
     return e
 
@@ -345,13 +370,105 @@ class RegisterModal(discord.ui.Modal, title="라이엇 ID 등록"):
 
 
 # ───────────────────────── UI: 결과 ─────────────────────────
+class ChampModal(discord.ui.Modal):
+    def __init__(self, view: "ResultView", team: str):
+        super().__init__(title=f"{'🔵 블루' if team == 'a' else '🔴 레드'}팀 챔피언 입력")
+        self.view_ref = view
+        r = view.results[view.k]
+        self.idx = sorted(r[team], key=lambda i: lb.LANES.index(r["lanes"][i]) if r["lanes"].get(i) else 9)
+        for i in self.idx:
+            p = view.players[i]
+            L = r["lanes"].get(i)
+            label = f"{lb.LANE_KO[L] + ' · ' if L else ''}{p.get('discord') or p['id'].split('#')[0]}"[:45]
+            c = view.champs.get(i)
+            self.add_item(discord.ui.TextInput(label=label, required=False, max_length=20,
+                                               placeholder="예: 아리, 리신, 미포", default=c["ko"] if c else None))
+
+    async def on_submit(self, inter: discord.Interaction):
+        v, bad = self.view_ref, []
+        for i, box in zip(self.idx, self.children):
+            text = str(box.value).strip()
+            if not text:
+                v.champs.pop(i, None)
+                v.mast.pop(i, None)
+                continue
+            c = CHAMPS.find(text)
+            if not c:
+                bad.append(text)
+                continue
+            if v.champs.get(i) != c:
+                v.champs[i] = c
+                v.mast.pop(i, None)
+        await inter.response.defer()
+        await fill_mastery(v.players, v.champs, v.mast)
+        await inter.edit_original_response(embed=v.embed(), view=v)
+        if bad:
+            await inter.followup.send(f"❓ 이 챔피언은 못 찾았어요: {', '.join(bad)}", ephemeral=True)
+
+
+_mast_cache: dict[tuple, tuple[float, dict]] = {}
+
+
+async def player_account(p: dict) -> tuple[str, str] | None:
+    """플레이어 → (puuid, 서버). 등록된 사람은 DB, 아니면 Riot ID로 조회."""
+    if p.get("did"):
+        row = db_user(p["did"])
+        if row:
+            return row[0], row[3] or lb.PLATFORM
+    try:
+        acc = await riot_call(riot.get_account, p["id"])
+        return acc["puuid"], p.get("server") or lb.PLATFORM
+    except Exception:
+        return None
+
+
+async def fill_mastery(players, champs: dict, mast: dict):
+    """입력된 챔피언의 숙련도 조회 (1시간 캐시)."""
+    for i, c in champs.items():
+        if i in mast:
+            continue
+        acc = await player_account(players[i])
+        info = {"points": 0, "level": 0, "last": None}
+        if acc:
+            key = (acc[0], c["id"])
+            hit = _mast_cache.get(key)
+            if hit and time.time() - hit[0] < 3600:
+                info = hit[1]
+            else:
+                try:
+                    info = await riot_call(riot.mastery, acc[0], acc[1], c["id"])
+                    _mast_cache[key] = (time.time(), info)
+                except Exception as e:
+                    print(f"[숙련도 조회 실패] {players[i]['id']}: {e!r}")
+        mast[i] = dict(info, adj=round(lb.mastery_adj(info["points"]), 1))
+
+
 class ResultView(discord.ui.View):
     def __init__(self, players, results):
         super().__init__(timeout=3 * 3600)
         self.players, self.results, self.k = players, results, 0
+        self.champs: dict[int, dict] = {}       # 선수 번호 → 챔피언
+        self.mast: dict[int, dict] = {}         # 선수 번호 → 숙련도
+
+    def embed(self):
+        return result_embed(self.players, self.results, self.k, self.champs, self.mast)
 
     async def show(self, inter):
-        await inter.response.edit_message(embed=result_embed(self.players, self.results, self.k), view=self)
+        await inter.response.edit_message(embed=self.embed(), view=self)
+
+    async def open_champs(self, inter, team):
+        if CHAMPS is None:
+            return await inter.response.send_message("챔피언 목록을 아직 못 불러왔어요. 잠시 뒤 다시 해주세요.",
+                                                     ephemeral=True)
+        await inter.response.send_modal(ChampModal(self, team))
+
+    @discord.ui.button(label="블루 챔피언", emoji="🎯", style=discord.ButtonStyle.primary, row=1)
+    async def champ_a(self, inter, _):
+        await self.open_champs(inter, "a")
+
+    @discord.ui.button(label="레드 챔피언", emoji="🎯", style=discord.ButtonStyle.danger, row=1)
+    async def champ_b(self, inter, _):
+        await self.open_champs(inter, "b")
 
     @discord.ui.button(label="이전", emoji="◀️", style=discord.ButtonStyle.secondary)
     async def prev(self, inter, _):
@@ -412,10 +529,10 @@ async def send_result(inter: discord.Interaction, members: list, stats: list[dic
     shared_results[rid] = {"players": players, "view": view, "channel_id": inter.channel_id}
     view.add_item(discord.ui.Button(label="웹에서 보기", emoji="🌐", url=f"{WEB_URL}/#r={rid}"))
     try:
-        await inter.followup.send(embed=result_embed(players, results, 0), view=view)
+        await inter.followup.send(embed=view.embed(), view=view)
     except discord.HTTPException:               # 디코가 링크 주소를 거부하면 버튼 없이
         view.remove_item(view.children[-1])
-        await inter.followup.send(embed=result_embed(players, results, 0), view=view,
+        await inter.followup.send(embed=view.embed(), view=view,
                                   content=f"🌐 웹에서 보기: {WEB_URL}/#r={rid}")
     return rid
 
@@ -596,11 +713,53 @@ async def h_send(req):
     return web.json_response({"ok": True, "url": msg.jump_url, "channel": ch.name})
 
 
+async def h_champions(_):
+    if CHAMPS is None:
+        return jerr("챔피언 목록을 아직 못 불러왔어요", 503)
+    return web.json_response({"version": CHAMPS.version, "list": CHAMPS.list})
+
+
+async def h_predict(req):
+    """웹: 챔피언 입력 → 숙련도 조회 → 승부 예측."""
+    if CHAMPS is None:
+        return jerr("챔피언 목록을 아직 못 불러왔어요", 503)
+    try:
+        d = await req.json()
+        raw, r = d["players"], d["result"]
+        a, bb = list(r["a"]), list(r["b"])
+        assert len(raw) == 10 and sorted(a + bb) == list(range(10))
+    except Exception:
+        return jerr("잘못된 요청이에요", 400)
+    players = []
+    for q in raw:
+        p = _clean_player(q)
+        row = db.execute("SELECT discord_id FROM users WHERE riot_id=? COLLATE NOCASE", (p["id"],)).fetchone()
+        p["did"] = row[0] if row else None
+        players.append(p)
+    lanes = {i: L for i, L in enumerate(r.get("lanes") or []) if L in lb.LANES}
+    champs, bad = {}, []
+    for k, text in (d.get("champs") or {}).items():
+        i = int(k)
+        if not str(text).strip() or not 0 <= i < 10:
+            continue
+        c = CHAMPS.find(str(text))
+        if c:
+            champs[i] = c
+        else:
+            bad.append(str(text))
+    mast = {}
+    await fill_mastery(players, champs, mast)
+    pct = predict_pct(players, {"a": a, "b": bb, "lanes": lanes}, mast) if mast else None
+    return web.json_response({"blue": pct, "unknown": bad, "version": CHAMPS.version,
+                              "rows": {str(i): {"champ": champs[i], **mast[i]} for i in mast}})
+
+
 async def start_web():
     app = web.Application()
     app.add_routes([web.get("/", h_index), web.get("/api/status", h_status),
                     web.get("/api/player", h_player), web.get("/api/registered", h_registered), web.get("/api/lobbies", h_lobbies),
                     web.get("/api/channels", h_channels), web.post("/api/send", h_send),
+                    web.get("/api/champions", h_champions), web.post("/api/predict", h_predict),
                     web.get("/api/result/{rid}", h_result)])
     runner = web.AppRunner(app)
     await runner.setup()
@@ -966,9 +1125,22 @@ async def on_app_error(inter: discord.Interaction, error: app_commands.AppComman
         pass
 
 
+CHAMPS: lb.Champions | None = None
+
+
+async def load_champions():
+    global CHAMPS
+    try:
+        CHAMPS = await asyncio.to_thread(lb.Champions.load, os.path.join(ROOT, "champions_cache.json"))
+        print(f"챔피언 {len(CHAMPS.list)}개 불러옴 (패치 {CHAMPS.version})")
+    except Exception as e:
+        print(f"※ 챔피언 목록을 못 불러왔어요: {e!r}")
+
+
 @client.event
 async def setup_hook():
     global _analysis_q
+    asyncio.create_task(load_champions())
     _analysis_q = asyncio.Queue()
     asyncio.create_task(analysis_worker())
     await start_web()

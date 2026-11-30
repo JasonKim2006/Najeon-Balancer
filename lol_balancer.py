@@ -238,6 +238,76 @@ def balance_auto(players: list[dict], top_n: int = 3) -> list[dict]:
     return out[:top_n]
 
 
+# ───────────────────────── 챔피언 / 숙련도 / 승부 예측 ─────────────────────────
+_CHAMP_ALIAS = {"미포": "MissFortune", "트페": "TwistedFate", "블츠": "Blitzcrank", "마이": "MasterYi",
+                "케틀": "Caitlyn", "트타": "Tristana", "문도": "DrMundo", "쓰레기": "Thresh", "카타": "Katarina",
+                "럭스": "Lux", "오공": "MonkeyKing", "카이사": "Kaisa", "자르반": "JarvanIV", "벨코즈": "Velkoz",
+                "초가스": "Chogath", "카직": "Khazix", "르블": "Leblanc", "레넥": "Renekton", "누누": "Nunu"}
+
+
+def _norm(t: str) -> str:
+    return "".join(ch for ch in t.lower() if ch.isalnum())
+
+
+class Champions:
+    """Data Dragon 챔피언 목록 (한글·영어 이름 검색)."""
+    def __init__(self, data: dict):
+        self.version = data["version"]
+        self.list = data["champions"]                    # [{key:"Ahri", id:103, ko:"아리", en:"Ahri"}]
+        self.by_id = {c["id"]: c for c in self.list}
+        self.by_key = {c["key"]: c for c in self.list}
+
+    @classmethod
+    def load(cls, cache_path: str | None = None, max_age: float = 3 * 86400) -> "Champions":
+        if cache_path and os.path.exists(cache_path) and time.time() - os.path.getmtime(cache_path) < max_age:
+            with open(cache_path, encoding="utf-8") as f:
+                return cls(json.load(f))
+        get = lambda u: json.load(urllib.request.urlopen(urllib.request.Request(
+            u, headers={"User-Agent": "naejeon-balancer/1.0"}), timeout=15))
+        v = get("https://ddragon.leagueoflegends.com/api/versions.json")[0]
+        base = f"https://ddragon.leagueoflegends.com/cdn/{v}/data"
+        en, ko = get(f"{base}/en_US/champion.json")["data"], get(f"{base}/ko_KR/champion.json")["data"]
+        data = {"version": v, "champions": sorted(
+            ({"key": k, "id": int(c["key"]), "en": c["name"], "ko": ko.get(k, c)["name"]} for k, c in en.items()),
+            key=lambda c: c["ko"])}
+        if cache_path:
+            with open(cache_path, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False)
+        return cls(data)
+
+    def find(self, text: str | None) -> dict | None:
+        """'아리', 'ahri', '미포', '누누' → 챔피언. 못 찾으면 None, 비어 있으면 None."""
+        q = _norm(text or "")
+        if not q:
+            return None
+        if q in _CHAMP_ALIAS:
+            return self.by_key.get(_CHAMP_ALIAS[q])
+        for c in self.list:                                   # 정확히 일치
+            if q in (_norm(c["ko"]), _norm(c["en"]), _norm(c["key"])):
+                return c
+        hits = [c for c in self.list if _norm(c["ko"]).startswith(q) or _norm(c["en"]).startswith(q)]
+        return hits[0] if len(hits) == 1 else None            # 앞글자로 하나만 걸리면 OK
+
+
+MASTERY_BASE = 50_000       # 숙련도 이 점수면 보정 0
+MASTERY_SLOPE = 40          # 숙련도 10배마다 ±40점
+MASTERY_MIN, MASTERY_MAX = -120, 80
+PREDICT_SCALE = 800         # 팀 평균 점수 차이 → 승률 (평균 100점 차 ≈ 57%, 400점(1티어) 차 ≈ 76%)
+
+
+def mastery_adj(points: int | None) -> float:
+    """챔피언 숙련도 → 점수 보정. 거의 안 해본 챔피언 약 −70, 5만점 0, 50만점 +40, 최대 +80."""
+    import math
+    pts = max(points or 0, 1000)
+    return max(MASTERY_MIN, min(MASTERY_MAX, MASTERY_SLOPE * math.log10(pts / MASTERY_BASE)))
+
+
+def win_probability(blue: list[float], red: list[float]) -> float:
+    """각 팀 선수별 (실력 + 라인 + 챔피언) 점수 → 블루 승률."""
+    diff = sum(blue) / len(blue) - sum(red) / len(red)
+    return 1 / (1 + 10 ** (-diff / PREDICT_SCALE))
+
+
 # ───────────────────────── Riot API ─────────────────────────
 class RiotAuthError(Exception):
     pass
@@ -288,6 +358,15 @@ class Riot:
         if acc is None:
             raise ValueError(f"'{riot_id}' 계정을 찾을 수 없어요 (닉/태그 확인)")
         return acc
+
+    def mastery(self, puuid: str, platform: str, champ_id: int) -> dict:
+        """챔피언 숙련도 {points, level, last}. 한 번도 안 했으면 0점."""
+        m = self.get(f"https://{platform}.api.riotgames.com/lol/champion-mastery/v4/champion-masteries/"
+                     f"by-puuid/{puuid}/by-champion/{champ_id}")
+        if not m:
+            return {"points": 0, "level": 0, "last": None}
+        return {"points": m.get("championPoints", 0), "level": m.get("championLevel", 0),
+                "last": m.get("lastPlayTime")}
 
     def rank_score(self, puuid: str, platform: str) -> float | None:
         entries = self.get(f"https://{platform}.api.riotgames.com/lol/league/v4/entries/by-puuid/{puuid}") or []
