@@ -606,7 +606,7 @@ def public_player(p: dict) -> dict:
 async def h_lobbies(_):
     out = []
     for mid, lob in sorted(active_lobbies.items(), key=lambda kv: -kv[1].created)[:5]:
-        if time.time() - lob.created > LOBBY_KEEP_SEC:
+        if time.time() - max(lob.created, lob.start_ts or 0) > LOBBY_KEEP_SEC or lob.closed:
             continue
         slots = {}
         for L in lb.LANES:
@@ -617,7 +617,8 @@ async def h_lobbies(_):
                     "guild": lob.message.guild.name if lob.message and lob.message.guild else None,
                     "channel": getattr(lob.message.channel, "name", None) if lob.message else None,
                     "channel_id": str(lob.message.channel.id) if lob.message else None,
-                    "count": len(lob.members), "slots": slots, "result": lob.result_rid})
+                    "count": len(lob.members), "slots": slots, "result": lob.result_rid,
+                    "start_ts": lob.start_ts, "memo": lob.memo})
     return web.json_response(out)
 
 
@@ -790,8 +791,61 @@ class Ref:
 db.execute("""CREATE TABLE IF NOT EXISTS lobbies(
   message_id INTEGER PRIMARY KEY, channel_id INTEGER, host_id INTEGER, host_name TEXT,
   created REAL, slots TEXT, result_rid TEXT)""")
+_lcols = [r[1] for r in db.execute("PRAGMA table_info(lobbies)")]
+for _c, _t in (("start_ts", "REAL"), ("memo", "TEXT"), ("closed", "INTEGER DEFAULT 0")):
+    if _c not in _lcols:
+        db.execute(f"ALTER TABLE lobbies ADD COLUMN {_c} {_t}")
 db.commit()
-LOBBY_KEEP_SEC = 24 * 3600      # 모집글은 24시간 동안 유지 (봇 재시작해도 복원)
+LOBBY_KEEP_SEC = 24 * 3600      # 모집글은 만든 뒤(또는 시작 시간 뒤) 24시간 동안 유지
+
+# ── 시작 시간 해석
+import re
+from datetime import datetime, timedelta
+try:
+    from zoneinfo import ZoneInfo
+    LOCAL_TZ = ZoneInfo(os.environ["TIMEZONE"]) if os.environ.get("TIMEZONE") else datetime.now().astimezone().tzinfo
+except Exception:
+    LOCAL_TZ = datetime.now().astimezone().tzinfo
+
+
+def parse_start(text: str, now: datetime | None = None) -> datetime:
+    """'21:00', '9시', '오후 9시 반', '내일 20:30', '12/5 21:00', '12월 5일 9시' → 시간.
+    오전/오후 없이 1~11시면 저녁으로 봐요 (내전은 보통 저녁이니까). 지난 시간이면 내일."""
+    now = now or datetime.now(LOCAL_TZ)
+    t = text.strip().lower()
+    day = now.date()
+    explicit_day = True
+    if "모레" in t:
+        day += timedelta(days=2)
+    elif "내일" in t:
+        day += timedelta(days=1)
+    elif m := re.search(r"(\d{1,2})\s*(?:/|\.|-|월)\s*(\d{1,2})\s*일?", t):
+        mo, d = int(m.group(1)), int(m.group(2))
+        day = day.replace(month=mo, day=d)
+        if day < now.date() - timedelta(days=1):
+            day = day.replace(year=day.year + 1)
+        t = t[:m.start()] + " " + t[m.end():]
+    else:
+        explicit_day = "오늘" in t
+    m = re.search(r"(\d{1,2})\s*(?::\s*(\d{2})|시\s*(?:(\d{1,2})\s*분|(반))?)", t)
+    if not m:
+        raise ValueError("시간을 이해하지 못했어요. 예: `21:00`, `9시`, `오후 9시 반`, `내일 20:30`")
+    h = int(m.group(1))
+    mi = int(m.group(2) or m.group(3) or (30 if m.group(4) else 0))
+    pm = any(k in t for k in ("오후", "저녁", "밤", "pm"))
+    am = any(k in t for k in ("오전", "아침", "새벽", "am"))
+    if pm and h < 12:
+        h += 12
+    elif am and h == 12:
+        h = 0
+    elif not am and not pm and 1 <= h <= 11:
+        h += 12                                   # '9시' → 21시
+    if not (0 <= h <= 23 and 0 <= mi <= 59):
+        raise ValueError("시간이 이상해요. 예: `21:00`")
+    dt = datetime(day.year, day.month, day.day, h, mi, tzinfo=LOCAL_TZ)
+    if not explicit_day and dt < now - timedelta(minutes=10):
+        dt += timedelta(days=1)                   # 이미 지난 시간이면 내일
+    return dt
 
 
 class LaneButton(discord.ui.Button):
@@ -816,6 +870,9 @@ class Lobby(discord.ui.View):
         self.lock = asyncio.Lock()
         self.created = time.time()
         self.result_rid: str | None = None
+        self.start_ts: float | None = None       # 시작 시간 (유닉스 초)
+        self.memo: str | None = None
+        self.closed = False
         self.lane_buttons = {L: LaneButton(L) for L in lb.LANES}
         for btn in self.lane_buttons.values():
             self.add_item(btn)
@@ -825,19 +882,21 @@ class Lobby(discord.ui.View):
         if not self.message:
             return
         slots = {L: [[r.id, r.display_name] for r in v] for L, v in self.slots.items()}
-        db.execute("INSERT OR REPLACE INTO lobbies VALUES(?,?,?,?,?,?,?)",
+        db.execute("INSERT OR REPLACE INTO lobbies(message_id, channel_id, host_id, host_name, created, slots, "
+                   "result_rid, start_ts, memo, closed) VALUES(?,?,?,?,?,?,?,?,?,?)",
                    (self.message.id, self.message.channel.id, self.host.id, self.host.display_name,
-                    self.created, json.dumps(slots, ensure_ascii=False), self.result_rid))
+                    self.created, json.dumps(slots, ensure_ascii=False), self.result_rid,
+                    self.start_ts, self.memo, int(self.closed)))
         db.commit()
 
     @classmethod
     def restore(cls, row):
-        mid, cid, hid, hname, created, slots, rid = row
+        mid, cid, hid, hname, created, slots, rid, start_ts, memo, closed = row
         ch = client.get_channel(cid)
-        if ch is None:
+        if ch is None or closed:
             return None
         lob = cls(Ref(hid, hname))
-        lob.created, lob.result_rid = created, rid
+        lob.created, lob.result_rid, lob.start_ts, lob.memo = created, rid, start_ts, memo
         lob.slots = {L: [Ref(i, n) for i, n in v] for L, v in json.loads(slots or "{}").items()}
         for L in lb.LANES:
             lob.slots.setdefault(L, [])
@@ -863,10 +922,21 @@ class Lobby(discord.ui.View):
         return next((L for L in lb.LANES if member in self.slots[L]), None)
 
     def embed(self):
-        e = discord.Embed(title=f"🎮 내전 모집 ({len(self.members)}/10)", color=ACCENT,
-                          description="원하는 **라인 버튼**을 누르세요 (라인당 2명 선착순).\n"
-                                      "🎲 **자동**은 주라인 → 부라인 → 빈 라인 순서로 들어가요.\n"
-                                      "처음이면 Riot ID 입력창이 떠요.")
+        head = ""
+        if self.start_ts:
+            ts = int(self.start_ts)
+            head += f"🕘 **시작: <t:{ts}:F>** (<t:{ts}:R>)\n"
+        if self.memo:
+            head += f"📝 {self.memo}\n"
+        if self.closed:
+            e = discord.Embed(title=f"🔒 내전 마감 ({len(self.members)}/10)", color=0x8A8EA3,
+                              description=head + "모집이 마감됐어요.")
+        else:
+            e = discord.Embed(title=f"🎮 내전 모집 ({len(self.members)}/10)", color=ACCENT,
+                              description=head + ("\n" if head else "") +
+                                          "원하는 **라인 버튼**을 누르세요 (라인당 2명 선착순).\n"
+                                          "🎲 **자동**은 주라인 → 부라인 → 빈 라인 순서로 들어가요.\n"
+                                          "처음이면 Riot ID 입력창이 떠요.")
         for L in lb.LANES:
             ps = self.slots[L]
             val = "\n".join(f"{m.mention} · {short(self.stats[m.id])}{lane_mark(self.stats[m.id], L)}"
@@ -884,6 +954,9 @@ class Lobby(discord.ui.View):
             btn.style = discord.ButtonStyle.secondary if n < 2 else discord.ButtonStyle.success
         self.split.disabled = len(self.members) != 10
         self.auto.disabled = len(self.members) >= 10
+        if self.closed:
+            for item in self.children:
+                item.disabled = True
         self.save()
         if self.message:
             try:
@@ -926,6 +999,8 @@ class Lobby(discord.ui.View):
         return f"✅ {lane_txt(lane)}(으)로 {'이동' if cur else '참가'}했어요!{tip}"
 
     async def join(self, inter: discord.Interaction, lane: str | None):
+        if self.closed:
+            return await inter.response.send_message("🔒 마감된 내전이에요.", ephemeral=True)
         if not db_user(inter.user.id):
             async def after(modal_inter: discord.Interaction):
                 msg = await self.add(inter.user, lane)
@@ -959,12 +1034,28 @@ class Lobby(discord.ui.View):
                                             [self.lane_of(m) for m in ms])
         self.save()
 
+    @discord.ui.button(label="마감", emoji="🔒", style=discord.ButtonStyle.danger, row=1, custom_id="lobby:close")
+    async def close(self, inter: discord.Interaction, _):
+        perms = getattr(inter.user, "guild_permissions", None)
+        if inter.user.id != self.host.id and not (perms and perms.manage_messages):
+            return await inter.response.send_message(
+                f"마감은 주최자({self.host.display_name})나 '메시지 관리' 권한이 있는 사람만 할 수 있어요.",
+                ephemeral=True)
+        self.closed = True
+        await inter.response.defer()
+        await self.refresh()                     # 버튼 전부 끄고 '마감' 표시 + DB 저장
+        if self.message:
+            active_lobbies.pop(self.message.id, None)
+        self.stop()
+
 
 async def restore_lobbies():
     """봇이 켜질 때 24시간 안에 만든 모집글을 다시 연결."""
-    db.execute("DELETE FROM lobbies WHERE created < ?", (time.time() - LOBBY_KEEP_SEC,))
+    db.execute("DELETE FROM lobbies WHERE MAX(created, COALESCE(start_ts, 0)) < ?",
+               (time.time() - LOBBY_KEEP_SEC,))
     db.commit()
-    rows = db.execute("SELECT * FROM lobbies").fetchall()
+    rows = db.execute("SELECT message_id, channel_id, host_id, host_name, created, slots, result_rid, "
+                      "start_ts, memo, closed FROM lobbies WHERE closed=0").fetchall()
     restored = []
     for row in rows:
         lob = Lobby.restore(row)
@@ -1081,8 +1172,17 @@ async def cmd_unregister(inter: discord.Interaction):
 
 
 @tree.command(name="내전", description="내전 모집글 올리기 (라인별 2명 선착순)")
-async def cmd_lobby(inter: discord.Interaction):
+@app_commands.describe(시간="시작 시간 (예: 21:00, 9시, 오후 9시 반, 내일 20:30, 12/5 21:00)",
+                       메모="한 줄 안내 (예: 3판 2선승, 디코 음성 필수)")
+async def cmd_lobby(inter: discord.Interaction, 시간: Optional[str] = None, 메모: Optional[str] = None):
     lobby = Lobby(inter.user)
+    if 시간:
+        try:
+            lobby.start_ts = parse_start(시간).timestamp()
+        except ValueError as e:
+            return await inter.response.send_message(f"❌ {e}", ephemeral=True)
+    if 메모:
+        lobby.memo = 메모.strip()[:200]
     await inter.response.send_message(embed=lobby.embed(), view=lobby)
     sent = await inter.original_response()
     # 명령어 응답 메시지는 15분 뒤 수정 권한이 만료됨 → 봇 토큰으로 수정하도록 일반 메시지로 바꿔 저장

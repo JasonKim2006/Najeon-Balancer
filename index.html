@@ -659,7 +659,9 @@ function renderLobbies(){
   if(!lobbies.some(l=>l.id===lobbySel)) lobbySel=lobbies[0].id;
   const lob=lobbies.find(l=>l.id===lobbySel);
   $("#lobbyTabs").innerHTML=lobbies.length>1?lobbies.map((l,k)=>`<button class="tab${l.id===lobbySel?" on":""}" data-lob="${esc(l.id)}">${esc(l.host)} ${l.count}/10</button>`).join(""):"";
-  $("#lobbyMeta").textContent=`· ${lob.guild?lob.guild+" · ":""}${lob.host}${lob.channel?" · #"+lob.channel:""} · ${lob.count}/10`;
+  const st=lob.start_ts?new Date(lob.start_ts*1000):null;
+  const stTxt=st?` · 🕘 ${st.toLocaleString("ko-KR",{month:"numeric",day:"numeric",weekday:"short",hour:"numeric",minute:"2-digit"})}`:"";
+  $("#lobbyMeta").textContent=`· ${lob.guild?lob.guild+" · ":""}${lob.host}${lob.channel?" · #"+lob.channel:""} · ${lob.count}/10${stTxt}${lob.memo?" · 📝 "+lob.memo:""}`;
   $("#lobbyBody").innerHTML=LO.map(L=>{const s=lob.slots[L]||[];
       return `<div class="lrow"><span class="lname">${LK[L]} ${s.length}/2</span>${slotHtml(s[0],L)}${slotHtml(s[1],L)}</div>`;}).join("")+
     `<div class="lfoot"><span class="grow">${lob.count===10?"✅ 10명 모두 모였어요":"디스코드에서 라인 버튼으로 참가하면 여기에 바로 떠요"}</span>
